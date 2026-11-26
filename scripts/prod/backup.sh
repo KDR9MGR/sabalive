@@ -31,7 +31,7 @@ sb() { supabase ${SUPABASE_WORKDIR:+--workdir "$SUPABASE_WORKDIR"} "$@"; }   # S
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 ROOT="${SABALIVE_BACKUP_DIR:-$HOME/sabalive-backups}"
 OUT="$ROOT/$STAMP"
-PAGE=10000
+PAGE="${BACKUP_PAGE:-10000}"   # rows per request; a smaller number (BACKUP_PAGE=2000) if a page of a big table comes back cut off
 
 umask 077
 mkdir -p "$OUT/data" "$OUT/schema"
@@ -71,8 +71,14 @@ for T in $TABLES; do
   TMP=$(mktemp)
   OFFSET=0
   while [ "$OFFSET" -lt "$EXPECT" ]; do
-    rows "select to_jsonb(x) as r from (select * from $T order by ctid limit $PAGE offset $OFFSET) x" \
-      | jq -c '.[].r' >> "$TMP"
+    # a page that comes back cut off (a network hiccup, 2026-11-20: wallet_ledger) is asked again, up to 3 times, instead of killing the whole backup
+    PAGE_OK=0
+    for ATTEMPT in 1 2 3; do
+      if rows "select to_jsonb(x) as r from (select * from $T order by ctid limit $PAGE offset $OFFSET) x" | jq -c '.[].r' > "$TMP.page" 2>/dev/null; then PAGE_OK=1; break; fi
+      sleep 3
+    done
+    [ "$PAGE_OK" -eq 1 ] || { echo "  !! $T: the page at offset $OFFSET failed 3 times"; exit 1; }
+    cat "$TMP.page" >> "$TMP"; rm -f "$TMP.page"
     OFFSET=$((OFFSET + PAGE))
   done
   GOT=$(wc -l < "$TMP" | tr -d ' ')

@@ -11,6 +11,7 @@
 #   - the bundle is signed with the release key in signer.sha256 (Gradle quietly falls back to the DEBUG key
 #     when the keystore file is missing, which Play rejects),
 #   - the only Supabase address compiled into the app is the production one (never a staging build).
+# VIP: "coming soon" in both the Play bundle (.aab) and the --apk (owner, 2026-11-20; it was open in the --apk from 2026-11-15).
 # The result is saved as ~/sabalive-releases/sabalive-<version>-release.aab (or .apk; an existing file is never overwritten).
 # The .apk is signed with the same (upload) key as the bundle: a phone that has the app from Google Play (signed by Google's
 # app-signing key) refuses it until that app is uninstalled. Never upload the .apk to Play.
@@ -78,11 +79,20 @@ if git diff --quiet && git diff --cached --quiet; then echo "  git: working tree
 # `flutter clean` first: a stale generated plugin file (left behind by `flutter test` / `analyze`, which
 # include dev-only plugins) makes the release compile fail with "package ... does not exist".
 flutter clean >/dev/null
+# VIP: "coming soon" in the Play bundle (owner, 2026-11-15) and, since 2026-11-20 ("make vip coming soon in app despite server backend switch"), in the phone .apk too
+# (FeatureFlags.vipComingSoon reads the VIP_COMING_SOON define; no define = coming soon as well; only VIP_COMING_SOON=false opens VIP).
+# Leader games: the build can hold them back (FeatureFlags.leaderComingSoon reads the LEADER_COMING_SOON define; true = no Leader game is listed or opened whatever the server switch says; no define = the switch
+# decides). Owner, 2026-11-20 (the +25 bundle): "games are working in this build and can be taken care of via panel and backend": so BOTH builds pass false and the panel's "Leader games" switch (Release controls)
+# is the control. To ship a Play bundle that keeps them "coming soon", pass LEADER_COMING_SOON=true in the bundle branch below.
 if [ "$KIND" = apk ]; then
-  flutter build apk --release
+  echo "  VIP: COMING SOON in this .apk (owner, 2026-11-20; to open VIP in an .apk pass VIP_COMING_SOON=false here)"
+  echo "  Leader games: follow the server switch in this .apk"
+  flutter build apk --release --dart-define=VIP_COMING_SOON=true --dart-define=LEADER_COMING_SOON=false
   AAB="build/app/outputs/flutter-apk/app-release.apk"
 else
-  flutter build appbundle --release
+  echo "  VIP: COMING SOON in this Play bundle"
+  echo "  Leader games: follow the server switch / the panel in this Play bundle"
+  flutter build appbundle --release --dart-define=VIP_COMING_SOON=true --dart-define=LEADER_COMING_SOON=false
   AAB="build/app/outputs/bundle/release/app-release.aab"
 fi
 [ -f "$AAB" ] || { echo "Build produced no $KIND"; exit 1; }

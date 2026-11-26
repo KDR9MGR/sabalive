@@ -10,7 +10,8 @@
 // The identity in the token is the Supabase user id, so "who is talking" maps straight to a seat's occupant (no agora_uid table needed).
 // The API secret is read from the LIVEKIT_API_SECRET secret and never sent to the client.
 //
-// Request body: { "channelName": string, "role"?: "publisher" | "subscriber", "ghost"?: boolean }   (same shape as agora-token)
+// Request body: { "channelName": string, "role"?: "publisher" | "subscriber", "ghost"?: boolean, "identitySuffix"?: string }   (same shape as agora-token, plus the suffix)
+//   identitySuffix is honoured ONLY in a staff "probe-..." room (probe.ts): the panel's Stream Test joins it twice from one browser (a sender and a receiver) and needs two identities.
 // Response body: { "token": string, "url": string, "room": string, "identity": string, "expiresIn": number }
 
 import { createClient } from "npm:@supabase/supabase-js@2";
@@ -18,6 +19,7 @@ import { mayPublishToBattle } from "../agora-token/battle_access.ts";
 import { cpSeatGivesMic, isCpSeatNumber, publisherTtlSeconds, seatGivesMic } from "../agora-token/seat_access.ts";
 import { buildGrant } from "./grants.ts";
 import { signLiveKitToken } from "./livekit_jwt.ts";
+import { isProbeRoom, mayUseProbeRoom, tokenIdentity } from "./probe.ts";
 
 const LIVEKIT_URL = Deno.env.get("LIVEKIT_URL") ?? "";
 const API_KEY = Deno.env.get("LIVEKIT_API_KEY") ?? "";
@@ -62,7 +64,7 @@ Deno.serve(async (req) => {
     return json({ error: "You must be signed in to request a streaming token" }, 401);
   }
 
-  let body: { channelName?: string; role?: string; ghost?: boolean };
+  let body: { channelName?: string; role?: string; ghost?: boolean; identitySuffix?: string };
   try {
     body = await req.json();
   } catch {
@@ -80,6 +82,10 @@ Deno.serve(async (req) => {
   const isGhostViewer = !!ghostMode && (ghostMode === "ghost" || body.ghost === true);
   if (isGhostViewer && body.role !== "subscriber") {
     return json({ error: "Ghost viewers can only watch" }, 403);
+  }
+  // A "probe-..." room is the panel's Stream Test: staff only (nobody else needs a throw-away room, and it would cost participant minutes).
+  if (isProbeRoom(channelName) && !mayUseProbeRoom(ghostMode)) {
+    return json({ error: "Probe rooms are for staff" }, 403);
   }
 
   const wantsPublish = body.role !== "subscriber";
@@ -150,13 +156,15 @@ Deno.serve(async (req) => {
     }
   }
 
+  // the account id, except in a probe room where a valid suffix makes it a second, separate participant (probe.ts)
+  const identity = tokenIdentity(user.id, channelName, body.identitySuffix);
   const token = await signLiveKitToken({
     apiKey: API_KEY,
     apiSecret: API_SECRET,
-    identity: user.id,
+    identity,
     ttlSeconds: ttl,
     grant: buildGrant({ room: channelName, canPublish: wantsPublish && !isGhostViewer, hidden: isGhostViewer, audioOnly }),
   });
 
-  return json({ token, url: LIVEKIT_URL, room: channelName, identity: user.id, expiresIn: ttl });
+  return json({ token, url: LIVEKIT_URL, room: channelName, identity, expiresIn: ttl });
 });

@@ -30,6 +30,7 @@ from the same migrations, with **fake data only**: no real users, chats or walle
 | Check Send to All with the sender (v3) and the reset_diamonds permission as real roles (all rolled back) | `scripts/staging/verify_quick_fixes.sh` |
 | Check the CP (couple) seats of an audio room as real roles (all rolled back) | `scripts/staging/verify_cp_seats.sh` |
 | Check the VIP products through the panel's and the app's real REST calls as the fake Master and a fake user (creates one 1-coin test product, buys it, deletes it) | `scripts/staging/verify_vip_products.sh` |
+| Check "a VIP benefit uses its own picture" (Store item status vip_only) through the panel's and the app's real REST calls as the fake Master / host / user (creates a 1-coin test product, buys it, joins a throw-away live, removes everything) | `scripts/staging/verify_vip_picture.sh` |
 | Deploy the LiveKit token function to staging / set its secrets from `~/sabalive-secrets/livekit-staging.env` / ask it what it needs | `scripts/staging/livekit_setup.sh --deploy` / `--secrets` / `--check` |
 | Check MS cloud rooms with real requests (a livekit room, the host's / a viewer's / a seat holder's token, the MS cloud server accepting them; creates and removes one test room) | `scripts/staging/verify_livekit_rooms.sh` |
 | Build a staging APK (orange STAGING ribbon) | `scripts/staging/build_apk.sh` |
