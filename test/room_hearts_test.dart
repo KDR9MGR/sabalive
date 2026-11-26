@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sabalive/data/live_hearts_repository.dart';
-import 'package:sabalive/features/live/widgets/live_chat_bubble.dart';
 import 'package:sabalive/features/live/widgets/room_hearts.dart';
 
 /// 2026-11-07 (owner: "like preview and count sync; sum of all users like and hearts should be seen by all"): every heart tapped in a live by anybody is added to ONE total that
@@ -196,10 +195,5 @@ void main() {
     expect(find.byIcon(Icons.favorite_rounded), findsNothing, reason: 'they rose and faded out');
     h.dispose();
     await t.pumpWidget(const SizedBox.shrink());
-  });
-
-  test('the chat window shows three lines at a time', () {
-    expect(kLiveChatVisibleLines, 3);
-    expect(kLiveChatVisibleHeight, 3 * kLiveChatLineExtent);
   });
 }

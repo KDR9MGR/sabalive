@@ -199,13 +199,75 @@ void main() {
     expect(sent, 1);
   });
 
-  testWidgets('the Send button is a 48 x 44 target and says "Send" to screen readers', (t) async {
+  testWidgets('the Send button is a 56 x 44 target and says "Send" to screen readers', (t) async {
     await t.pumpWidget(host());
     await t.enterText(find.byType(TextField), 'hello');
     await t.pump();
     final box = t.getSize(find.byKey(const ValueKey('live-chat-send')));
-    expect((box.width, box.height), (48, 44));
+    expect((box.width, box.height), (56, 44));
     expect(find.bySemanticsLabel('Send'), findsOneWidget);
+  });
+
+  // 2026-11-08 (owner: "the chat send button is not working when tapping on it, nothing happens", audio and video live, on Play +18 which had the Listener-on-lift version):
+  // a touch is judged by where it began and ended ON THE SCREEN, so these three ways a real phone can lose a tap still send.
+  testWidgets('a touch the system cancels without the finger having moved (an edge gesture, a stolen touch) still sends, once', (t) async {
+    await t.pumpWidget(host());
+    await t.enterText(find.byType(TextField), 'hello');
+    await t.pump();
+    final g = await t.startGesture(t.getCenter(find.byIcon(Icons.send_rounded)));
+    await g.cancel();
+    await t.pump(const Duration(milliseconds: 600));
+    expect(sent, 1);
+  });
+
+  testWidgets('a touch that is cancelled after the finger slid far away does not send', (t) async {
+    await t.pumpWidget(host());
+    await t.enterText(find.byType(TextField), 'hello');
+    await t.pump();
+    final g = await t.startGesture(t.getCenter(find.byIcon(Icons.send_rounded)));
+    await g.moveBy(const Offset(-150, -150));
+    await g.cancel();
+    await t.pump(const Duration(milliseconds: 600));
+    expect(sent, 0);
+  });
+
+  testWidgets('a Send button that moves away under the finger (the keyboard closing drops the whole bar) still sends when the finger lifts on the same spot', (t) async {
+    final lift = ValueNotifier<double>(0);
+    await t.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Align(
+          alignment: Alignment.bottomCenter,
+          child: ValueListenableBuilder<double>(
+            valueListenable: lift,
+            builder: (_, dy, _) => Transform.translate(
+              offset: Offset(0, -dy),
+              child: LiveChatComposer(controller: controller, focusNode: focus, onSend: () => sent++, people: () => [], leading: const []),
+            ),
+          ),
+        ),
+      ),
+    ));
+    lift.value = 300; // the bar rests high, over the keyboard
+    await t.pump();
+    await t.enterText(find.byType(TextField), 'hello');
+    await t.pump();
+    final g = await t.startGesture(t.getCenter(find.byIcon(Icons.send_rounded)));
+    lift.value = 0; // the keyboard goes away on touch-down: the button is now far below the finger
+    await t.pump();
+    await g.up();
+    await t.pump(const Duration(milliseconds: 600));
+    expect(sent, 1);
+  });
+
+  testWidgets('the screen reader\'s tap on "Send" sends', (t) async {
+    final handle = t.ensureSemantics();
+    await t.pumpWidget(host());
+    await t.enterText(find.byType(TextField), 'hello');
+    await t.pump();
+    t.semantics.tap(find.semantics.byLabel('Send'));
+    await t.pump(const Duration(milliseconds: 600));
+    expect(sent, 1);
+    handle.dispose();
   });
 
   testWidgets('the field is one clean pill: no border, no second filled box inside it, even under the app\'s own theme', (t) async {

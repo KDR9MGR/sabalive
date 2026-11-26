@@ -5,6 +5,7 @@ import 'package:flutter/material.dart' hide Text;
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../config/feature_flags.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/media/disk_cached_image.dart';
 import '../../data/games_repository.dart';
@@ -54,7 +55,11 @@ class GamesScreen extends StatefulWidget {
 
 class _GamesScreenState extends State<GamesScreen> {
   late final GamesStore _store = widget.store ?? (widget.repo != null
-      ? GamesStore(repo: widget.repo, feed: (_) => () {}, sudEnabled: () => _config.flag('sud_games_enabled', defaultValue: false))
+      ? GamesStore(
+          repo: widget.repo,
+          feed: (_) => () {},
+          sudEnabled: () => _config.flag('sud_games_enabled', defaultValue: false),
+          leaderEnabled: () => _config.flag('leader_games_enabled', defaultValue: false))
       : GamesStore.instance);
   late final GameLauncher _launcher =
       GameLauncher(repo: widget.repo, openGame: widget.openGame, onRecharge: widget.onRecharge, userId: widget.userId);
@@ -296,9 +301,10 @@ class _GamesScreenState extends State<GamesScreen> {
       return RefreshIndicator(
         onRefresh: _store.refresh,
         child: ListView(
-          children: const [
-            SizedBox(height: 200),
-            Center(child: Text('No games available right now', style: TextStyle(color: AppColors.textMuted))),
+          children: [
+            if (FeatureFlags.leaderComingSoon) const _MoreGamesSoon(),
+            const SizedBox(height: 200),
+            const Center(child: Text('No games available right now', style: TextStyle(color: AppColors.textMuted))),
           ],
         ),
       );
@@ -317,6 +323,7 @@ class _GamesScreenState extends State<GamesScreen> {
       child: CustomScrollView(
         physics: const AlwaysScrollableScrollPhysics(),
         slivers: [
+          if (FeatureFlags.leaderComingSoon) const SliverToBoxAdapter(child: _MoreGamesSoon()),
           if (bothTabs) SliverToBoxAdapter(child: _tabs(tab)),
           if (inTab.length > 1) SliverToBoxAdapter(child: _controls(bothKinds: bothKinds, kind: kind)),
           SliverPadding(
@@ -337,6 +344,30 @@ class _GamesScreenState extends State<GamesScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// "More games are coming soon": shown in a Play-store build, where the Leader games are not listed yet (FeatureFlags.leaderComingSoon), above the games that are.
+class _MoreGamesSoon extends StatelessWidget {
+  const _MoreGamesSoon();
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      key: const ValueKey('games-coming-soon'),
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(color: AppColors.card, borderRadius: BorderRadius.circular(14), border: Border.all(color: AppColors.stroke)),
+        child: const Row(
+          children: [
+            Text('🎮', style: TextStyle(fontSize: 22)),
+            SizedBox(width: 10),
+            Expanded(child: Text('More games are coming soon', style: TextStyle(fontFamily: 'Poppins', fontWeight: FontWeight.w600, fontSize: 13))),
+          ],
+        ),
       ),
     );
   }
@@ -370,6 +401,8 @@ class GameCard extends StatelessWidget {
                 children: [
                   if (game.imageUrl != null)
                     Image(image: ResizeImage(DiskCachedNetworkImage(game.imageUrl!), width: 640), fit: BoxFit.cover, errorBuilder: (_, _, _) => const _GameIcon())
+                  else if (game.iconAsset != null)
+                    Image.asset(game.iconAsset!, fit: BoxFit.cover, cacheWidth: 640, errorBuilder: (_, _, _) => const _GameIcon())
                   else
                     const _GameIcon(),
                   if (busy) const ColoredBox(color: Color(0x88000000), child: Center(child: CircularProgressIndicator())),

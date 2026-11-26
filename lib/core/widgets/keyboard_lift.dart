@@ -75,7 +75,10 @@ class KeyboardHide extends StatelessWidget {
 }
 
 /// Paints [child] above the keyboard (inside a [KeyboardStable]) without moving anything else.
-/// Touches follow the painted position. Outside a [KeyboardStable] it does nothing.
+/// Touches follow the painted position, BUT Flutter only offers a touch to a child when it lands inside every ANCESTOR's own box first, so each box around a lifted
+/// child must still cover the place it is painted at (the screen, or [KeyboardLiftedBottom] below): a short box pinned to the bottom of the screen leaves the lifted bar
+/// outside it and the bar's buttons never get the tap (owner, 2026-11-20: on the host's screen the Send button did nothing while the keyboard was up).
+/// Outside a [KeyboardStable] it does nothing.
 class KeyboardLift extends StatelessWidget {
   const KeyboardLift({super.key, required this.child});
 
@@ -87,5 +90,50 @@ class KeyboardLift extends StatelessWidget {
     // always a Transform, even at zero: swapping the wrapper when the keyboard opens would rebuild the
     // text field under it and drop its focus
     return Transform.translate(offset: Offset(0, -lift), child: child);
+  }
+}
+
+/// The bottom of a live screen: [chat] and a [rail] side by side, then the input [bar] under them, all pinned to the bottom of the screen and painted higher by the keyboard.
+/// It fills the screen's height (the content is pushed to the bottom with `MainAxisAlignment.end`) and has no touchable surface of its own, so a touch anywhere else
+/// still reaches what is behind it; what matters is that its box covers the place the lifted bar is painted at, or the bar cannot be tapped while the keyboard is up
+/// (see [KeyboardLift]). Place it directly inside a [Stack].
+class KeyboardLiftedBottom extends StatelessWidget {
+  const KeyboardLiftedBottom({super.key, required this.chat, required this.rail, required this.bar, this.gap = 14});
+
+  /// The chat list (give it its own [KeyboardLift]); an empty box when there is none.
+  final Widget chat;
+
+  /// The side rail to the right of the chat; it steps aside while the keyboard is up.
+  final Widget rail;
+
+  /// The input bar (give it its own [KeyboardLift]).
+  final Widget bar;
+
+  /// The space between the chat and the bar.
+  final double gap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Positioned.fill(
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.end,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              // while someone types, only the input box stays over the picture
+              Expanded(
+                child: KeyboardHide(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [chat]),
+                ),
+              ),
+              KeyboardHide(child: rail),
+            ],
+          ),
+          SizedBox(height: gap),
+          bar,
+        ],
+      ),
+    );
   }
 }

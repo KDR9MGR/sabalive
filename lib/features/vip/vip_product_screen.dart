@@ -123,7 +123,7 @@ class _VipProductScreenState extends State<VipProductScreen> {
                       ),
                     )
                   : SliverGrid(
-                      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2, mainAxisSpacing: 12, crossAxisSpacing: 12, childAspectRatio: 1.15),
+                      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2, mainAxisSpacing: 12, crossAxisSpacing: 12, childAspectRatio: 1.0),
                       delegate: SliverChildBuilderDelegate(
                         (context, i) => VipBenefitTile(key: ValueKey('vip-benefit-${_p.benefits[i].id}'), benefit: _p.benefits[i]),
                         childCount: _p.benefits.length,
@@ -261,6 +261,11 @@ class VipBenefitTile extends StatelessWidget {
           SizedBox(height: 64, child: Center(child: art)),
           const SizedBox(height: 8),
           Text(label, maxLines: 2, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center, style: const TextStyle(fontSize: 12, color: AppColors.textSecondary)),
+          // what the benefit does once bought, for the kinds that are switched on (the others are only listed)
+          if (kind.does != null) ...[
+            const SizedBox(height: 2),
+            Text(tr(kind.does!), key: const ValueKey('vip-benefit-does'), maxLines: 1, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center, style: const TextStyle(fontSize: 10, color: AppColors.gold)),
+          ],
         ],
       ),
     );

@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart' hide Text;
 import 'package:flutter_svga/flutter_svga.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -280,5 +282,13 @@ void main() {
       expect(CpSeatsSupport.noteError(StateError('network')), isFalse, reason: 'a network error is not a missing column');
       expect(CpSeatsSupport.available, isTrue);
     });
+  });
+
+  test('wiring: the host\'s screen limits Add 4, Remove 4 and "Add CP seats" with the CP rule (a test of the pieces cannot see this)', () {
+    final src = File('lib/features/live/live_broadcast_screen.dart').readAsStringSync();
+    expect(src, contains('onAddSeat: _seatCount >= maxAudioSeatsFor(cpSeats: _cpSeats) ? null'));
+    expect(src, contains('nextSeatCount(previous, more: delta > 0, max: maxAudioSeatsFor(cpSeats: _cpSeats))'));
+    expect(src, contains('seatCountWithCpOn(countBefore)'), reason: 'switching CP seats on in a bigger room lowers the seats');
+    expect(src, isNot(contains('_seatCount >= kMaxAudioSeats ? null')), reason: 'the old limit that ignored the CP seats');
   });
 }

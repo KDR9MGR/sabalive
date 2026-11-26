@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart' hide Text;
+import '../../config/feature_flags.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
@@ -16,7 +17,7 @@ import '../../state/auth_controller.dart';
 import '../../state/session_controller.dart';
 import '../../theme/app_colors.dart';
 import 'user_safety_menu.dart';
-import 'widgets/country_picker.dart';
+import '../vip/vip_decor.dart';
 import 'widgets/profile_labels.dart';
 import '../../core/i18n/text.dart';
 
@@ -99,33 +100,44 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
                 ],
               ),
               const SizedBox(height: 4),
-              Center(child: _photo()),
-              const SizedBox(height: 12),
-              Center(
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
+              // a person with VIP "Short Profile Decoration" has their top block on a golden backdrop (nothing changes for anybody else)
+              VipCardBackdrop(
+                userId: _user.id,
+                margin: const EdgeInsets.symmetric(horizontal: 16),
+                padding: const EdgeInsets.fromLTRB(8, 12, 8, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    Text(_user.name,
-                        style: Theme.of(context).textTheme.titleLarge),
-                    if (_user.verified) ...[
-                      const SizedBox(width: 6),
-                      Icon(Icons.verified_rounded,
-                          color: AppColors.primaryBright, size: 18),
-                    ],
-                    // the flag of the country they chose
-                    if (flagOfUser(_user) != null) ...[
-                      const SizedBox(width: 6),
-                      CountryFlag(flagOfUser(_user), size: 19),
-                    ],
+                    Center(child: _photo()),
+                    const SizedBox(height: 12),
+                    Center(
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Flexible(
+                            child: VipName(_user.id, _user.name,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.titleLarge),
+                          ),
+                          if (_user.verified) ...[
+                            const SizedBox(width: 6),
+                            Icon(Icons.verified_rounded,
+                                color: AppColors.primaryBright, size: 18),
+                          ],
+                          // the flag of the country they chose (hidden from others by VIP "Hide Country")
+                          VipFlag(_user, size: 19, ownProfile: isMe),
+                        ],
+                      ),
+                    ),
+                    Center(child: _copyableId(context, _user.displayId)),
+                    Center(
+                      child: ProfileLabelsRow(
+                        profileId: _user.id,
+                        alignment: WrapAlignment.center,
+                        onBadgesTap: () => AppNav.badges(context, _user.id),
+                      ),
+                    ),
                   ],
-                ),
-              ),
-              Center(child: _copyableId(context, _user.displayId)),
-              Center(
-                child: ProfileLabelsRow(
-                  profileId: _user.id,
-                  alignment: WrapAlignment.center,
-                  onBadgesTap: () => AppNav.badges(context, _user.id),
                 ),
               ),
               if (_user.bio.isNotEmpty) ...[
@@ -177,15 +189,18 @@ class _UserProfileScreenState extends State<UserProfileScreen> {
                                 onPressed: _toggleFollow,
                               ),
                       ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: OutlinePillButton(
-                          label: 'Message',
-                          icon: Icons.chat_bubble_outline_rounded,
-                          height: 46,
-                          onPressed: () => AppNav.chatWith(context, _user),
+                      // no private chat on the core-only iPhone build (FeatureFlags.directMessagesVisible)
+                      if (FeatureFlags.directMessagesVisible) ...[
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: OutlinePillButton(
+                            label: 'Message',
+                            icon: Icons.chat_bubble_outline_rounded,
+                            height: 46,
+                            onPressed: () => AppNav.chatWith(context, _user),
+                          ),
                         ),
-                      ),
+                      ],
                     ],
                   ),
                 ),

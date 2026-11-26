@@ -100,6 +100,13 @@ class SeatCircle extends StatelessWidget {
     return wanted > cap ? cap : wanted;
   }
 
+  /// The box a reaction (an emoji picked in the emoji sheet) is drawn in over a seat whose picture is [picture] wide: [AppAvatar.frameScale] x the picture, so the emoji in it
+  /// (0.6 of the box) is about as big as the seat; capped at the [slot] a layout gives the seat, so it never spills into the next cell.
+  static double reactionBoxFor(double picture, double? slot) {
+    final wanted = picture * AppAvatar.frameScale;
+    return slot == null ? wanted : math.min(wanted, math.max(slot, picture));
+  }
+
   /// The plain empty seat: a faint circle with a chair (or a padlock when the seat is locked).
   Widget _emptyCircle(double plain) => Container(
         width: plain,
@@ -124,6 +131,7 @@ class SeatCircle extends StatelessWidget {
     // the frame fills the footprint and the picture sits inside it; badges sit on the picture's edge
     final picture = framed ? footprint / AppAvatar.frameScale : plain;
     final inset = (footprint - picture) / 2;
+    final reactionBox = reactionBoxFor(picture, slot);
     return GestureDetector(
       onTap: onTap,
       // Without this, a tap only registers on the small icon glyph inside
@@ -191,17 +199,20 @@ class SeatCircle extends StatelessWidget {
                     else
                       _emptyCircle(plain),
                     if (occupant != null && emotes != null)
-                      Positioned.fill(
-                        child: Padding(
-                          padding: EdgeInsets.all(inset),
-                          child: ListenableBuilder(
-                            listenable: emotes!,
-                            builder: (context, _) {
-                              final e = emotes!.of(occupant!.id);
-                              if (e == null) return const SizedBox.shrink();
-                              return EmoteOverlay(key: ValueKey(e.id), emote: e, hold: emotes!.hold);
-                            },
-                          ),
+                      // a reaction is drawn 1.6 x the seat's picture (the emoji inside is 0.6 of that, so about the size of the seat itself: owner, 2026-11-16), but never wider than the
+                      // seat's slot, where there is one, so it stays inside its own cell
+                      Positioned(
+                        left: (footprint - reactionBox) / 2,
+                        top: (footprint - reactionBox) / 2,
+                        width: reactionBox,
+                        height: reactionBox,
+                        child: ListenableBuilder(
+                          listenable: emotes!,
+                          builder: (context, _) {
+                            final e = emotes!.of(occupant!.id);
+                            if (e == null) return const SizedBox.shrink();
+                            return EmoteOverlay(key: ValueKey(e.id), emote: e, hold: emotes!.hold);
+                          },
                         ),
                       ),
                     if (occupant != null && muted)
@@ -250,21 +261,25 @@ const int kMaxAudioSeats = 16;
 const int kSeatStep = 4;
 const int kSeatsPerRow = 4;
 
-/// The picture of every seat, in the audio room's grid and the video live's column, empty or taken (owner, 2026-11-06).
+/// The picture of every seat in the VIDEO live's column, empty or taken (owner, 2026-11-06: 36 px).
 const double kSeatPicture = 36;
+
+/// The picture of every seat in the AUDIO room's grid, empty or taken (owner, 2026-11-20: 52 px; 48 earlier that day, 44 on 2026-11-16, before that 36 like the video column, which stays 36).
+const double kAudioSeatPicture = 52;
 
 /// The seat count after the host taps Add (more) or Remove (fewer): always a full row of 4, so seats are added and
 /// removed four at a time (4, 8, 12, 16) whatever the room started with. A room an older app made with another count
 /// (5, 10, 25...) snaps to the next row, and one above 16 can only shrink, to 16 first.
-/// Returns [current] when there is nowhere to go.
-int nextSeatCount(int current, {required bool more}) {
+/// Returns [current] when there is nowhere to go. [max] is the most the room may have (16; 8 while the CP seats are on, see `maxAudioSeatsFor` in cp_seats.dart): Add never goes past
+/// it, and Remove in a room that is above it lands on it.
+int nextSeatCount(int current, {required bool more, int max = kMaxAudioSeats}) {
   if (more) {
-    if (current >= kMaxAudioSeats) return current;
-    return ((current ~/ kSeatStep) + 1) * kSeatStep;
+    if (current >= max) return current;
+    return (((current ~/ kSeatStep) + 1) * kSeatStep).clamp(kMinAudioSeats, max);
   }
   if (current <= kMinAudioSeats) return current;
   final down = ((current - 1) ~/ kSeatStep) * kSeatStep;
-  return down.clamp(kMinAudioSeats, kMaxAudioSeats);
+  return down.clamp(kMinAudioSeats, max);
 }
 
 /// The audio room's seats, four to a row. Every seat reserves the same square for its picture and frame (as wide as a
@@ -302,8 +317,8 @@ class SeatGrid extends StatelessWidget {
 
   static const double gap = 4;
 
-  /// The empty space between one row's names and the next row's pictures (it was 18).
-  static const double rowGap = 4;
+  /// The empty space between one row's names and the next row's pictures (owner, 2026-11-16: 1 px; it was 4 on 2026-11-06 and 18 before that).
+  static const double rowGap = 1;
 
   /// Between the couple seats' row and the first row of seats (it was 14).
   static const double cpGap = 6;
@@ -311,8 +326,8 @@ class SeatGrid extends StatelessWidget {
   /// Under a seat's picture: the gap and one line for the name.
   static const double labelRoom = 20;
 
-  /// The size of a seat's picture, empty or taken (owner, 2026-11-06: "36 px empty or with a person, for both audio and video"; it was 56 here).
-  static const double seatSize = kSeatPicture;
+  /// The size of a seat's picture, empty or taken (owner, 2026-11-20: 52 px; 48 earlier that day, 44 on 2026-11-16, 36 for audio and video both on 2026-11-06, and before that 56 here). The video column keeps [kSeatPicture].
+  static const double seatSize = kAudioSeatPicture;
 
   /// The width of one cell of a grid [width] wide.
   static double cellFor(double width) => (width - gap * (kSeatsPerRow - 1)) / kSeatsPerRow;

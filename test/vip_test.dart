@@ -24,7 +24,7 @@ void main() {
     await I18n.set(languageByCode('en'));
   });
 
-  Map<String, dynamic> row(String id, String name, {int price = 1000, int days = 30, int sort = 0, String? tagline, String? badge, List<Map<String, dynamic>> benefits = const []}) => {
+  Map<String, dynamic> row(String id, String name, {int price = 1000, int days = 30, int sort = 0, String? tagline, String? badge, String? tier, List<Map<String, dynamic>> benefits = const []}) => {
         'id': id,
         'name': name,
         'tagline': tagline,
@@ -32,13 +32,14 @@ void main() {
         'price_coins': price,
         'duration_days': days,
         'sort_order': sort,
+        'tier': ?tier,
         'vip_product_benefits': benefits,
       };
 
   Map<String, dynamic> ben(String id, String kind, {String? title, int sort = 0, String? image, String? link}) =>
       {'id': id, 'kind': kind, 'title': title, 'image_url': image, 'link_item_id': link, 'sort_order': sort};
 
-  VipProduct product(String id, String name, {int price = 1000, int days = 30, List<Map<String, dynamic>>? benefits}) => VipProduct.fromRow(row(id, name, price: price, days: days, benefits: benefits ?? [
+  VipProduct product(String id, String name, {int price = 1000, int days = 30, String? tier, List<Map<String, dynamic>>? benefits}) => VipProduct.fromRow(row(id, name, price: price, days: days, tier: tier, benefits: benefits ?? [
         ben('b1', 'identity', sort: 0),
         ben('b2', 'avatar_frame', sort: 1),
         ben('b3', 'anti_kick', sort: 2),
@@ -69,6 +70,20 @@ void main() {
       expect(VipProduct.fromRow(row('p1', 'VIP', price: 0)), isNull);
       expect(VipProduct.fromRow(row('p1', 'VIP', days: 0)), isNull);
       expect(VipProduct.fromRow({'name': 'No id', 'price_coins': 5, 'duration_days': 5}), isNull);
+    });
+
+    test('the tier is VIP unless the row says svip (a database without the column has only VIP products)', () {
+      expect(VipProduct.fromRow(row('p1', 'VIP'))!.tier, kVipTier);
+      expect(VipProduct.fromRow(row('p1', 'VIP'))!.isSvip, isFalse);
+      expect(VipProduct.fromRow(row('p1', 'S', tier: 'svip'))!.tier, kSvipTier);
+      expect(VipProduct.fromRow(row('p1', 'S', tier: 'svip'))!.isSvip, isTrue);
+      expect(VipProduct.fromRow(row('p1', 'X', tier: 'gold'))!.isSvip, isFalse, reason: 'an unknown word is a VIP');
+    });
+
+    test('Join Entry Effect is gone: a product that still has the benefit is read without it (owner, 2026-11-16)', () {
+      expect(kVipRemovedKinds, {'join_entry_effect'});
+      final p = VipProduct.fromRow(row('p1', 'VIP', benefits: [ben('b1', 'entry_effect', sort: 0), ben('b2', 'join_entry_effect', sort: 1), ben('b3', 'avatar_frame', sort: 2)]))!;
+      expect([for (final b in p.benefits) b.kind], ['entry_effect', 'avatar_frame']);
     });
 
     test('a bad benefit is skipped, the rest stay', () {
@@ -123,6 +138,7 @@ void main() {
 
     test('only the kinds that can be linked to a Store item give something today', () {
       expect({for (final k in kVipKinds) if (k.gives) k.key}, {'identity', 'entry_effect', 'vehicle', 'avatar_frame', 'theme'});
+      expect([for (final k in kVipKinds) k.key], isNot(contains('join_entry_effect')));
     });
 
     test('a kind the app does not know is a plain star with no name', () {
@@ -167,6 +183,44 @@ void main() {
       expect(find.textContaining('7 days'), findsOneWidget);
       expect(find.textContaining('30 days'), findsOneWidget);
       expect(find.textContaining('Active until'), findsNothing);
+    });
+
+    testWidgets('two tabs, VIP and SVIP: the VIP tab lists the VIP products, the SVIP tab the SVIP ones (owner, 2026-11-16)', (t) async {
+      await pump(t, VipScreen(loader: loaderOf([product('p1', 'VIP1'), product('s1', 'SVIP Gold', price: 9000000, tier: 'svip'), product('p2', 'VIP2'), product('s2', 'SVIP Diamond', tier: 'svip')])));
+      expect(find.byKey(const ValueKey('vip-tab')), findsOneWidget);
+      expect(find.byKey(const ValueKey('svip-tab')), findsOneWidget);
+      expect(find.byKey(const ValueKey('vip-grid')), findsOneWidget);
+      expect(find.text('VIP1'), findsOneWidget);
+      expect(find.text('VIP2'), findsOneWidget);
+      expect(find.text('SVIP Gold'), findsNothing, reason: 'an SVIP is not on the VIP tab');
+      await t.tap(find.byKey(const ValueKey('svip-tab')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('svip-grid')), findsOneWidget);
+      expect(find.text('SVIP Gold'), findsOneWidget);
+      expect(find.text('SVIP Diamond'), findsOneWidget);
+      expect(find.text('VIP1'), findsNothing);
+      await t.tap(find.byKey(const ValueKey('vip-tab')));
+      await t.pumpAndSettle();
+      expect(find.text('VIP1'), findsOneWidget);
+    });
+
+    testWidgets('an SVIP tab with no products says so; the VIP tab keeps its products', (t) async {
+      await pump(t, VipScreen(loader: loaderOf([product('p1', 'VIP1')])));
+      expect(find.text('VIP1'), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('svip-tab')));
+      await t.pumpAndSettle();
+      expect(find.text('No SVIP products yet.'), findsOneWidget);
+      expect(find.byType(VipCard), findsNothing);
+    });
+
+    testWidgets('an SVIP card opens its own page and a product the person owns says when it ends, on its tab', (t) async {
+      await pump(t, VipScreen(loader: loaderOf([product('s1', 'SVIP Gold', tier: 'svip')], {'s1': DateTime(2026, 12, 5, 10)})));
+      await t.tap(find.byKey(const ValueKey('svip-tab')));
+      await t.pumpAndSettle();
+      expect(find.text('Active until 5 Dec 2026'), findsOneWidget);
+      await t.tap(find.byType(VipCard));
+      await t.pumpAndSettle();
+      expect(find.byType(VipProductScreen), findsOneWidget);
     });
 
     testWidgets('a product the person owns says when it ends', (t) async {

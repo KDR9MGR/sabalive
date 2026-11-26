@@ -85,4 +85,10 @@ dependencies {
     // version the FlutterFire plugins use (firebase_core 3.15.2), so every Firebase library stays on one release.
     implementation(platform("com.google.firebase:firebase-bom:33.16.0"))
     implementation("com.google.firebase:firebase-crashlytics-ndk")
+    // The beauty filter for lives on MS cloud (android/app/src/main/kotlin/com/sabalive/in/beauty) draws the camera frames itself, so the app compiles against the video
+    // library's own classes (org.webrtc.*). flutter_webrtc brings this exact library at run time; keep the version equal to the one in
+    // flutter_webrtc/android/build.gradle (1.6.3 uses 150.7871.04), or the filter is compiled against one API and run on another.
+    implementation("io.github.webrtc-sdk:android:150.7871.04")
+    // unit tests of the pure sound maths of the MS cloud music mixer (android/app/src/test), run on the JVM: ./gradlew :app:testDebugUnitTest
+    testImplementation("junit:junit:4.13.2")
 }

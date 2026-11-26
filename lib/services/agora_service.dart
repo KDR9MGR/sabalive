@@ -1,3 +1,4 @@
+import '../core/media/device_performance.dart';
 import 'package:agora_rtc_engine/agora_rtc_engine.dart';
 import 'package:permission_handler/permission_handler.dart';
 
@@ -64,12 +65,13 @@ class AgoraService {
     // (the sound inside an MP4 gift) came out silent or very quiet; this one
     // keeps everything on media volume and is also the music-quality scenario
     // that playing a song into an audio room needs.
+    final host = DevicePerformance.instance.hostVideo; // 720 x 1280 at 24 fps; 540 x 960 at 20 fps on a budget phone in light mode
     await engine.setVideoEncoderConfiguration(
-      const VideoEncoderConfiguration(
-        dimensions: VideoDimensions(width: 720, height: 1280),
+      VideoEncoderConfiguration(
+        dimensions: VideoDimensions(width: host.width, height: host.height),
         // 24 fps looks the same on a phone-sized live and cuts the camera, beauty filter
         // and encoder work by a fifth, which is what keeps a host's phone from heating up.
-        frameRate: 24,
+        frameRate: host.fps,
         bitrate: 0, // standardBitrate — SDK auto-picks the optimal bitrate
         orientationMode: OrientationMode.orientationModeAdaptive,
       ),

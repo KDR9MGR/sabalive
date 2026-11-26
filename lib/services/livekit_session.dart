@@ -7,6 +7,10 @@ import 'package:flutter/widgets.dart';
 import 'package:livekit_client/livekit_client.dart' as lk;
 
 import '../config/supabase_client.dart';
+import '../core/media/device_performance.dart';
+import '../core/network/room_link.dart';
+import 'beauty_filter.dart';
+import 'webrtc_audio_options.dart';
 
 /// A live room on the hosted LiveKit server ("MS cloud" / LiveCore), owner 2026-11-06. One [LiveKitSession] is one phone's connection to one room, from joining until [release].
 ///
@@ -15,7 +19,7 @@ import '../config/supabase_client.dart';
 /// worked out from their account id ([liveKitUidOf]); every phone works out the same number for the same person, the screens store and read it exactly like an Agora uid, and
 /// this class reports volume, joins and leaves in Agora's shapes ([AudioVolumeInfo], uids), with this phone's own voice as uid 0 as Agora does.
 ///
-/// WHAT IT DOES NOT DO (yet): PK battles (they move people between Agora channels), the local music mixer, the beauty filter and the funny voice: those stay Agora-only, and the
+/// WHAT IT DOES NOT DO (yet): PK battles (they move people between Agora channels), the local music mixer, the funny voice: those stay Agora-only (the beauty filter is the phone's own, lib/services/beauty_filter.dart, Android only since 2026-11-08), and the
 /// screens hide them in an MS cloud room. See docs/STREAMING_SERVER_SWAP.md.
 
 /// A stable, non-zero 32-bit number for [identity] (a Supabase user id): FNV-1a over its UTF-8 bytes, lower-cased. Zero is kept free because the volume reports use 0 for "this phone".
@@ -41,6 +45,12 @@ List<AudioVolumeInfo> volumeInfosFor(Iterable<LiveKitSpeaker> speakers) => [
           vad: 1,
         ),
     ];
+
+/// What the microphone does when a role change reconnects this phone. Becoming a speaker again keeps the person's OWN choice ([micWanted], the mute button), so somebody who muted
+/// and is reconnected stays muted (it used to start with the microphone ON whatever the button said: the screen showed "muted" while the room heard the person). Leaving the seat
+/// clears the choice: the next seat starts unmuted, which is what the screens ([_myMuted] is reset) and a new seat row in the database (`is_muted` false) both say.
+({bool micOn, bool micWanted}) micAfterRoleChange({required bool asBroadcaster, required bool micWanted}) =>
+    asBroadcaster ? (micOn: micWanted, micWanted: micWanted) : (micOn: false, micWanted: true);
 
 /// What a person is told when the connection to an MS cloud room ends for [reason] (a `DisconnectReason` name). Never mentions the vendor.
 String liveKitFailureMessage(String? reason) => switch (reason) {
@@ -95,7 +105,20 @@ class LiveKitEvents {
     this.onReconnecting,
     this.onFailed,
     this.onVideoChanged,
+    this.onJoinedRoom,
+    this.onMyLink,
+    this.onHostLink,
   });
+
+  /// How good THIS phone's connection to the media server is now (the server's own judgement of it): the screen turns it into the "Your internet is weak" notice.
+  final void Function(LinkQuality quality)? onMyLink;
+
+  /// How good the HOST's connection is, as the media server sees it (a viewer's screen: "The host's internet is weak").
+  final void Function(LinkQuality quality)? onHostLink;
+
+  /// Connected to a room; the argument is the room's name (the live's own, or a PK battle's `pk-{battleId}`). Called on every connect, so a screen that switches rooms
+  /// for a battle learns which room it is in now (what Agora's `onJoinChannelSuccess` tells with the channel).
+  final void Function(String room)? onJoinedRoom;
 
   /// Connected; the argument is this phone's own uid.
   final void Function(int localUid)? onJoined;
@@ -122,7 +145,8 @@ class LiveKitSession {
     required this.events,
     required this.hostIdentity,
     required LiveKitTokenFetcher fetchToken,
-  }) : _fetchToken = fetchToken;
+  })  : _currentRoom = roomName,
+        _fetchToken = fetchToken;
 
   final String roomName;
   final bool audioOnly;
@@ -138,6 +162,19 @@ class LiveKitSession {
   bool _closed = false;
   bool _frontCamera = true;
   String _identity = '';
+
+  /// The room this phone is in now: [roomName] (the live's own), or a PK battle's shared room while a battle runs ([switchRoom]).
+  String _currentRoom;
+  String get currentRoom => _currentRoom;
+
+  /// Whether the person wants their microphone on (the host's mute button). Kept so a room change (a PK battle) does not unmute somebody who muted.
+  bool _micWanted = true;
+
+  /// The beauty filter of this live (Android; lib/services/beauty_filter.dart). [_beautyWanted] is what the host chose; [_beautyTrackId] is the camera track the filter sits on
+  /// (null until the host switches Beauty on for the first time: a live that never uses it never touches the filter).
+  final BeautyFilter _beauty = BeautyFilter();
+  BeautyParams _beautyWanted = BeautyParams.off;
+  String? _beautyTrackId;
 
   static bool _initialised = false;
   static Future<void>? _releasing;
@@ -173,13 +210,18 @@ class LiveKitSession {
     return session;
   }
 
-  /// Media volume (not call volume), the same choice the Agora engine makes with its game-streaming scenario: a gift's own sound and music stay on the media slider.
+  /// Media volume (not call volume) unless the server switches the call audio mode on (echo fix B): the same choice the Agora engine makes with its game-streaming scenario, so a
+  /// gift's own sound and music stay on the media slider. The video library starts ONCE per app run (the first start wins), so the switch is read here, when the first live opens.
   static Future<void> _initialiseOnce() async {
     if (_initialised) return;
     _initialised = true;
     try {
+      // echo fixes (lib/services/webrtc_audio_options.dart): the video library's first start. A = the phone's built-in echo canceller off (default); B = call audio mode with the built-in
+      // canceller on (server switch rtc_call_audio_mode). Each is a no-op on an iPhone or when the server says not to; at most one of them acts.
+      await initialiseSoftwareEchoCancel();
+      await initialiseCallAudioMode();
       // ignore: experimental_member_use
-      await lk.LiveKitClient.initialize(initialAudioSessionOptions: const lk.AudioSessionOptions.mediaPlayback());
+      await lk.LiveKitClient.initialize(initialAudioSessionOptions: audioSessionOptionsForLives());
     } catch (e) {
       debugPrint('LiveKit initialise: $e'); // connecting still works with the defaults
     }
@@ -188,12 +230,17 @@ class LiveKitSession {
   Future<void> _connect(LiveKitToken token, {required bool asBroadcaster, required bool micOn, required bool cameraOn}) async {
     _identity = token.identity;
     _publisher = asBroadcaster;
+    // 720 x 1280 at 24 fps on every phone but a budget phone in light mode, which sends 540 x 960 at 20 fps (cooler, and far less encoder work on a weak chip)
+    final light = DevicePerformance.instance.light;
     final room = lk.Room(
-      roomOptions: const lk.RoomOptions(
+      roomOptions: lk.RoomOptions(
         adaptiveStream: true,
         dynacast: true,
         // 24 fps looks the same on a phone-sized live and keeps the host's phone cooler (the same choice the Agora path makes)
-        defaultCameraCaptureOptions: lk.CameraCaptureOptions(maxFrameRate: 24),
+        defaultCameraCaptureOptions: lk.CameraCaptureOptions(
+          maxFrameRate: DevicePerformance.instance.hostVideo.fps.toDouble(),
+          params: light ? lk.VideoParametersPresets.h540_169 : lk.VideoParametersPresets.h720_169,
+        ),
       ),
     );
     final listener = room.createListener();
@@ -205,8 +252,16 @@ class LiveKitSession {
       ..on<lk.TrackUnsubscribedEvent>((_) => events.onVideoChanged?.call())
       ..on<lk.TrackMutedEvent>((_) => events.onVideoChanged?.call())
       ..on<lk.TrackUnmutedEvent>((_) => events.onVideoChanged?.call())
-      ..on<lk.LocalTrackPublishedEvent>((_) => events.onVideoChanged?.call())
+      ..on<lk.LocalTrackPublishedEvent>((_) {
+        events.onVideoChanged?.call();
+        _resyncBeauty(); // a new camera track (camera back on, camera switched) needs the filter put on it again
+      })
       ..on<lk.LocalTrackUnpublishedEvent>((_) => events.onVideoChanged?.call())
+      ..on<lk.ParticipantConnectionQualityUpdatedEvent>((e) {
+        final q = linkFromLiveKit(e.connectionQuality.name);
+        if (e.participant is lk.LocalParticipant) events.onMyLink?.call(q);
+        if (hostIdentity != null && e.participant.identity.toLowerCase() == hostIdentity && e.participant is! lk.LocalParticipant) events.onHostLink?.call(q);
+      })
       ..on<lk.RoomReconnectingEvent>((_) => events.onReconnecting?.call(true))
       ..on<lk.RoomReconnectedEvent>((_) => events.onReconnecting?.call(false))
       ..on<lk.RoomDisconnectedEvent>(_onDisconnected);
@@ -219,6 +274,7 @@ class LiveKitSession {
       events.onUserJoined?.call(liveKitUidOf(p.identity));
     }
     events.onJoined?.call(localUid);
+    events.onJoinedRoom?.call(_currentRoom);
     if (asBroadcaster) {
       final me = room.localParticipant;
       if (micOn) await me?.setMicrophoneEnabled(true);
@@ -244,6 +300,7 @@ class LiveKitSession {
 
   /// Starts or stops publishing the microphone (a host's mic button; a seat holder who is muted). No-op for someone who may not publish.
   Future<void> setMicEnabled(bool on) async {
+    _micWanted = on;
     if (!_publisher) return;
     await _room?.localParticipant?.setMicrophoneEnabled(on);
   }
@@ -252,6 +309,7 @@ class LiveKitSession {
     if (!_publisher || audioOnly) return;
     await _room?.localParticipant?.setCameraEnabled(on);
     events.onVideoChanged?.call();
+    if (on) _resyncBeauty();
   }
 
   /// Front <-> back camera of the host.
@@ -262,6 +320,7 @@ class LiveKitSession {
     try {
       await track.setCameraPosition(next ? lk.CameraPosition.front : lk.CameraPosition.back);
       _frontCamera = next;
+      _resyncBeauty(); // the switch made a new camera track
     } catch (e) {
       debugPrint('switchCamera: $e');
     }
@@ -279,14 +338,89 @@ class LiveKitSession {
   /// or two; Agora has a lighter way, this server does not). Does nothing when the role is already the wanted one.
   Future<void> switchRole({required bool asBroadcaster}) async {
     if (_closed || _publisher == asBroadcaster) return;
-    final token = await _fetchToken(roomName: roomName, publish: asBroadcaster);
+    final token = await _fetchToken(roomName: _currentRoom, publish: asBroadcaster);
+    final mic = micAfterRoleChange(asBroadcaster: asBroadcaster, micWanted: _micWanted);
+    _micWanted = mic.micWanted;
     _switching = true;
     try {
       await _teardownRoom();
-      await _connect(token, asBroadcaster: asBroadcaster, micOn: true, cameraOn: false);
+      await _connect(token, asBroadcaster: asBroadcaster, micOn: mic.micOn, cameraOn: false);
     } finally {
       _switching = false;
     }
+  }
+
+  /// Moves this phone to another room of the same server and back: a PK battle's shared room (`pk-{battleId}`) while the battle runs, then the live's own room again
+  /// (what `PkChannelSwitcher` does on Agora by leaving and joining a channel). A new token is asked for the room (the server decides who may publish there:
+  /// `livekit-token` with battle_access.ts), the old room is left and the new one joined with [asBroadcaster] / [publishCamera]. The microphone stays as the person
+  /// left it ([setMicEnabled]). Does nothing when this phone is already in [room] with that role. A viewer's role change inside a battle is this call again.
+  Future<void> switchRoom(String room, {required bool asBroadcaster, bool publishCamera = false}) async {
+    if (_closed || room.isEmpty) return;
+    if (room == _currentRoom && asBroadcaster == _publisher) return;
+    final token = await _fetchToken(roomName: room, publish: asBroadcaster);
+    if (_closed) return;
+    _switching = true;
+    try {
+      await _teardownRoom();
+      _currentRoom = room;
+      await _connect(token, asBroadcaster: asBroadcaster, micOn: _micWanted, cameraOn: publishCamera && !audioOnly);
+    } finally {
+      _switching = false;
+    }
+  }
+
+  /// The picture [identity] (an account id) publishes in the room this phone is in, or null: this phone's own camera, or a host in a PK battle's shared room.
+  lk.VideoTrack? videoOf(String identity) {
+    final room = _room;
+    if (room == null || identity.isEmpty) return null;
+    final id = identity.toLowerCase();
+    final me = room.localParticipant;
+    if (me != null && me.identity.toLowerCase() == id) {
+      for (final pub in me.videoTrackPublications) {
+        if (pub.track != null && !pub.muted) return pub.track;
+      }
+      return null;
+    }
+    for (final p in room.remoteParticipants.values) {
+      if (p.identity.toLowerCase() != id) continue;
+      for (final pub in p.videoTrackPublications) {
+        final t = pub.track;
+        if (t != null && pub.subscribed && !pub.muted) return t;
+      }
+    }
+    return null;
+  }
+
+  /// True when [identity] is this phone's own account.
+  bool isLocalIdentity(String identity) => _identity.isNotEmpty && _identity.toLowerCase() == identity.toLowerCase();
+
+  /// True when this phone can filter its camera in this live: a publisher in a VIDEO live, on a phone that has the filter (Android).
+  bool get beautySupported => _publisher && !audioOnly && _beauty.supported;
+
+  /// Sets the beauty levels (the host's Beauty panel). Returns false when the filter could not be put on the camera (not a host, no camera yet, not Android, or the filter switched
+  /// itself off after repeated failures): the live goes out without it. With [BeautyParams.enabled] false the filter stays on the track at no cost.
+  Future<bool> setBeauty(BeautyParams params) async {
+    _beautyWanted = params.clamped;
+    if (!beautySupported) return false;
+    if (!_beautyWanted.enabled && _beautyTrackId == null) return true; // never switched on: nothing to attach
+    return _syncBeauty();
+  }
+
+  Future<bool> _syncBeauty() async {
+    final id = _localVideoTrack?.mediaStreamTrack.id;
+    if (id == null || id.isEmpty) return false;
+    if (id != _beautyTrackId) {
+      if (!await _beauty.attach(id)) return false;
+      _beautyTrackId = id;
+    }
+    return _beauty.setParams(_beautyWanted);
+  }
+
+  /// A camera track came or changed: if Beauty is (or was) on, put the filter on the new one.
+  void _resyncBeauty() {
+    if (_closed || !beautySupported) return;
+    if (!_beautyWanted.enabled && _beautyTrackId == null) return;
+    unawaited(_syncBeauty().catchError((Object _) => false));
   }
 
   lk.LocalVideoTrack? get _localVideoTrack {
@@ -335,6 +469,10 @@ class LiveKitSession {
     final listener = _listener;
     _room = null;
     _listener = null;
+    if (_beautyTrackId != null) {
+      _beautyTrackId = null;
+      unawaited(_beauty.detach());
+    }
     try {
       await listener?.dispose();
     } catch (_) {}

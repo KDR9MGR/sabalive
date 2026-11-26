@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart' hide Text;
+import '../../config/feature_flags.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -171,11 +172,12 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           const Spacer(),
           _iconBtn(Icons.search_rounded, () => AppNav.search(context)),
-          _iconBtn(
-            Icons.emoji_events_rounded,
-            () => context.read<SessionController>().tab = 3,
-            color: AppColors.gold,
-          ),
+          if (FeatureFlags.rankingsVisible)
+            _iconBtn(
+              Icons.emoji_events_rounded,
+              () => context.read<SessionController>().tab = 3,
+              color: AppColors.gold,
+            ),
           _iconBtn(
             Icons.notifications_none_rounded,
             () => AppNav.notifications(context),

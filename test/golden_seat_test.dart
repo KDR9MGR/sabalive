@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart' hide Text;
 import 'package:flutter/services.dart' show FontLoader, rootBundle;
 import 'package:flutter_svga/flutter_svga.dart';
@@ -138,24 +140,25 @@ void main() {
     });
   });
 
-  group('every seat is 36 px, empty or taken, in the audio room AND the video live (owner, 2026-11-06)', () {
-    test('the shared size is 36 and the audio grid uses it (it was 56)', () {
+  group('every seat is the same size, empty or taken: 52 px in the audio room (owner, 2026-11-20; 44 on 2026-11-16), 36 px in the video live (owner, 2026-11-06)', () {
+    test('the audio grid uses 52 and the video column keeps 36', () {
+      expect(kAudioSeatPicture, 52);
       expect(kSeatPicture, 36);
-      expect(SeatGrid.seatSize, 36);
+      expect(SeatGrid.seatSize, 52);
     });
 
-    testWidgets('audio grid: an empty seat\'s golden ring and a taken seat\'s picture are the same 36 px', (t) async {
+    testWidgets('audio grid: an empty seat\'s golden ring and a taken seat\'s picture are the same 52 px', (t) async {
       await grid(t, occupants: {1: user('a', 'Ann')});
       final ring = t.getSize(find.byType(GoldenSeat).first).width * GoldenSeatArt.ringFraction;
-      expect(ring, closeTo(36, 0.01));
-      // the taken seat: the avatar (32) inside its 2 px ring = 36
-      expect(t.getSize(find.byType(AppAvatar).first).width + 4, closeTo(36, 0.01));
+      expect(ring, closeTo(52, 0.01));
+      // the taken seat: the avatar (48) inside its 2 px ring = 52
+      expect(t.getSize(find.byType(AppAvatar).first).width + 4, closeTo(52, 0.01));
     });
 
-    testWidgets('audio grid: the room for a seat\'s picture is just what its frame needs (36 x 1.6), so rows are not far apart', (t) async {
+    testWidgets('audio grid: the room for a seat\'s picture is just what its frame needs (52 x 1.6, or the cell when that is narrower), so rows are not far apart', (t) async {
       await grid(t);
       final slot = SeatGrid.slotFor(320);
-      expect(slot, closeTo(36 * 1.6, 0.01));
+      expect(slot, closeTo(math.min(SeatGrid.cellFor(320), 52 * 1.6), 0.01));
       // a cell is the seat's square plus one line for the name: no spare height
       expect(t.getRect(find.byType(SeatCircle).first).height, closeTo(slot + SeatGrid.labelRoom, 0.5));
     });

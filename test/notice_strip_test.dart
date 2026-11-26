@@ -100,7 +100,7 @@ void main() {
       c.dispose();
     });
 
-    test('with a few waiting a strip plays faster; alone it plays at its own speed', () {
+    test('a strip is NEVER hurried (owner, 2026-11-11: it must stay visible for 3 seconds), however many are waiting', () {
       final c = NoticeStripController(hurryAt: 2);
       c.add(gift(sender: 'A'));
       expect(c.speed, 1);
@@ -108,8 +108,15 @@ void main() {
       c.add(gift(sender: 'C'));
       c.add(gift(sender: 'D'));
       c.finish(c.playId);
-      expect(c.speed, NoticeStripController.hurrySpeed);
+      expect(c.speed, 1);
+      expect(NoticeStripController.hurrySpeed, 1);
       c.dispose();
+    });
+
+    test('the strip stays 3 seconds in place, between its slide in and its slide out', () {
+      expect(kNoticeStripHold, const Duration(seconds: 3));
+      expect(kNoticeStripHoldFromFrame, 13);
+      expect(kNoticeStripHoldToFrame, 72);
     });
 
     test('a strip that never reports its end is cleared by the backstop', () async {
@@ -283,16 +290,42 @@ void main() {
       }
       await untilDressed();
       expect(find.byType(SVGAImage), findsOneWidget, reason: 'the animation is on screen once the strip is dressed');
-      // 85 frames at 30 fps is about 2.8 s; with one more waiting it plays at 1x (hurry needs 2 waiting)
-      for (var i = 0; i < 40 && c.current?.senderName == 'A'; i++) {
+      // slide in 0.43 s + 3 s in place + slide out 0.4 s = about 3.9 s
+      for (var i = 0; i < 70 && c.current?.senderName == 'A'; i++) {
         await t.pump(const Duration(milliseconds: 100));
       }
-      expect(c.current?.senderName, 'B', reason: 'the first strip ended on its own, not by the backstop (8 s)');
+      expect(c.current?.senderName, 'B', reason: 'the first strip ended on its own, not by the backstop (12 s)');
       await untilDressed();
-      for (var i = 0; i < 40 && c.current != null; i++) {
+      for (var i = 0; i < 70 && c.current != null; i++) {
         await t.pump(const Duration(milliseconds: 100));
       }
       expect(c.current, isNull);
+      expect(t.takeException(), isNull);
+      c.dispose();
+    });
+
+    testWidgets('the strip stays in place for 3 seconds: it is on screen for about 3.9 s in all (the old one was 2.8 s)', (t) async {
+      await t.runAsync(() => NoticeArt.movie());
+      final c = NoticeStripController();
+      t.view.physicalSize = const Size(720, 1280);
+      t.view.devicePixelRatio = 2;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(MaterialApp(home: Scaffold(body: Stack(children: [NoticeStripLayer(controller: c, loader: (_) async => null)]))));
+      c.add(gift(sender: 'A'));
+      await t.pump();
+      for (var i = 0; i < 20 && find.byType(SVGAImage).evaluate().isEmpty; i++) {
+        await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 40)));
+        await t.pump();
+      }
+      expect(find.byType(SVGAImage), findsOneWidget);
+      // frame by frame, like a phone: slide in 0.43 s + 3 s in place + slide out 0.4 s
+      var ms = 0;
+      while (c.current != null && ms < 9000) {
+        await t.pump(const Duration(milliseconds: 20));
+        ms += 20;
+      }
+      expect(ms, greaterThan(3500), reason: 'it stayed at least 3 s in place');
+      expect(ms, lessThan(4600), reason: 'and no more than the slides and the 3 s');
       expect(t.takeException(), isNull);
       c.dispose();
     });

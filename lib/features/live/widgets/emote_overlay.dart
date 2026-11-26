@@ -19,6 +19,21 @@ class ActiveEmote {
   final String? assetUrl;
 }
 
+/// A REACTION is an emoji the person picked in the app's own emoji sheet; an emoji typed on the phone's keyboard is only a chat message (owner, 2026-11-16: "emojis used via
+/// keyboard should not show in reaction, in chat only; only the app's emoji show in reactions"). Both travel as the same kind of chat row, so the sheet marks its own: a THIN SPACE
+/// (U+2009) in front of the emoji. It is invisible, Postgres' btrim does not remove it, and it is plain white space to the OLD apps' "only emoji" rule, so an older phone still
+/// shows a picked emoji as a reaction exactly as it did (an older phone also still turns a keyboard emoji into a reaction: only this version and newer keep it in the chat).
+const String kReactionMark = '\u2009';
+
+/// The chat text that makes [emoji] a reaction.
+String reactionBody(String emoji) => '$kReactionMark${emoji.trim()}';
+
+/// Was this chat text sent as a reaction (picked in the emoji sheet) and not typed?
+bool isReactionBody(String body) => body.startsWith(kReactionMark);
+
+/// What a chat line shows for [body]: the text without the reaction mark.
+String chatTextOf(String body) => isReactionBody(body) ? body.substring(kReactionMark.length) : body;
+
 /// Plain emoji only: one to three emoji (with their joiners, skin tones and flags) and nothing else. Anything with a
 /// letter, a number or other text is a normal message. Returns the emoji, or null.
 String? emoteTextOf(String body) {
@@ -42,10 +57,10 @@ final RegExp _keycap = RegExp(r'[#*0-9]\uFE0F?\u20E3', unicode: true);
 
 /// The emotes on screen right now, one per person, each shown for [hold] and then gone.
 ///
-/// A screen feeds it every live chat row ([handleRow]). A row that is just an emoji, or an animated emote from the
-/// panel's catalog, plays on the sender's picture circle (their seat, or the host's name pill) when they have one on
-/// screen; the caller then skips the chat line, since the emote already showed. Someone without a circle on screen
-/// (a viewer not on a seat) keeps the chat line, which is the only place their emote can show.
+/// A screen feeds it every live chat row ([handleRow]). A row that is an emoji PICKED in the app's emoji sheet (see [kReactionMark]; one typed on the keyboard stays a chat
+/// line only), or an animated emote from the panel's catalog, plays on the sender's picture circle (their seat, or the host's name pill) when they have one on
+/// screen. Since 2026-11-20 (owner: "emojis of reaction should also show in chat, like a gift: user name (emoji)") the screen ALSO adds the chat line, whether or not the
+/// sender has a circle; [handleRow]'s answer only says whether it played on a circle.
 class EmoteController extends ChangeNotifier {
   EmoteController({this.hold = kEmoteHold});
 
@@ -71,8 +86,8 @@ class EmoteController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Looks at one live chat row. Returns true when it was an emote that now plays on the sender's circle, so the
-  /// caller should NOT also add it to the chat. [hasCircle] says whether a person has a picture circle on this screen.
+  /// Looks at one live chat row. Returns true when it was an emote that now plays on the sender's circle (the caller still adds its chat line: see above).
+  /// [hasCircle] says whether a person has a picture circle on this screen.
   bool handleRow(Map<String, dynamic> row, {required bool Function(String senderId) hasCircle}) {
     final senderId = row['sender_id'] as String?;
     if (senderId == null) return false;
@@ -83,7 +98,10 @@ class EmoteController extends ChangeNotifier {
       asset = (row['sticker_url'] as String?)?.trim();
       if (asset == null || asset.isEmpty) return false;
     } else if (kind == 'text') {
-      emoji = emoteTextOf('${row['body'] ?? ''}');
+      final body = '${row['body'] ?? ''}';
+      // typed on the keyboard = a chat message, never a reaction: only an emoji from the app's own sheet (marked, see [kReactionMark]) plays on the circle
+      if (!isReactionBody(body)) return false;
+      emoji = emoteTextOf(body);
       if (emoji == null) return false;
     } else {
       return false;
@@ -154,22 +172,20 @@ class _EmoteOverlayState extends State<EmoteOverlay> with SingleTickerProviderSt
         child: LayoutBuilder(
           builder: (context, box) {
             final side = box.biggest.shortestSide.isFinite ? box.biggest.shortestSide : 40.0;
-            return DecoratedBox(
-              decoration: const BoxDecoration(shape: BoxShape.circle, color: Color(0x66000000)),
-              child: Center(
-                child: e.assetUrl != null
-                    ? Padding(
-                        padding: EdgeInsets.all(side * 0.12),
-                        child: RemoteMedia(
-                          e.assetUrl!,
-                          key: ValueKey(e.id),
-                          fit: BoxFit.contain,
-                          loop: true,
-                          fallback: const SizedBox.shrink(),
-                        ),
-                      )
-                    : Text(e.emoji ?? '', style: TextStyle(fontSize: side * 0.6, height: 1)),
-              ),
+            // no dark disc behind it (owner, 2026-11-20: "fix the black area showing"): the emoji or animation is drawn on its own over the seat
+            return Center(
+              child: e.assetUrl != null
+                  ? Padding(
+                      padding: EdgeInsets.all(side * 0.12),
+                      child: RemoteMedia(
+                        e.assetUrl!,
+                        key: ValueKey(e.id),
+                        fit: BoxFit.contain,
+                        loop: true,
+                        fallback: const SizedBox.shrink(),
+                      ),
+                    )
+                  : Text(e.emoji ?? '', style: TextStyle(fontSize: side * 0.6, height: 1)),
             );
           },
         ),

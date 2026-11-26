@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../config/feature_flags.dart';
 import '../config/supabase_client.dart';
 
 /// One announcement for the notification strip, told to every phone: a big game win or a big gift. The server writes a row only for a win of 5,000 coins or more
@@ -116,7 +117,7 @@ class NoticeFeed {
     try {
       final test = debugSource;
       if (test != null) {
-        _debugSub = test().listen(_out.add, onError: (Object _) {});
+        _debugSub = test().where((n) => n is! GameWinNotice || FeatureFlags.gameWinStripsVisible).listen(_out.add, onError: (Object _) {});
         return;
       }
       void emit(FeedNotice Function() make) {
@@ -126,14 +127,17 @@ class NoticeFeed {
         } catch (_) {}
       }
 
-      _channel = supabase
-          .channel('notice-feed')
-          .onPostgresChanges(
-            event: PostgresChangeEvent.insert,
-            schema: 'public',
-            table: 'game_win_notices',
-            callback: (p) => emit(() => GameWinNotice.fromRow(p.newRecord)),
-          )
+      // the core-only iPhone build has no games, so it does not even listen for game wins (FeatureFlags.gameWinStripsVisible)
+      var channel = supabase.channel('notice-feed');
+      if (FeatureFlags.gameWinStripsVisible) {
+        channel = channel.onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'game_win_notices',
+          callback: (p) => emit(() => GameWinNotice.fromRow(p.newRecord)),
+        );
+      }
+      _channel = channel
           .onPostgresChanges(
             event: PostgresChangeEvent.insert,
             schema: 'public',

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/widgets.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../config/feature_flags.dart';
 import '../config/supabase_client.dart';
 import '../core/utils/coalesced_runner.dart';
 import '../core/utils/errors.dart';
@@ -17,10 +18,11 @@ typedef GamesChangeFeed = void Function() Function(void Function() onChange);
 /// that shows games (the Games tab, the Home strip, the in-room Games menu) changes at once, with no restart.
 /// It also listens to `app_config`, so the panel's "Games" switch flips the app immediately, and reloads on return to the app.
 class GamesStore extends ChangeNotifier with WidgetsBindingObserver {
-  GamesStore({GamesRepository? repo, GamesChangeFeed? feed, Duration window = const Duration(milliseconds: 500), bool Function()? sudEnabled})
+  GamesStore({GamesRepository? repo, GamesChangeFeed? feed, Duration window = const Duration(milliseconds: 500), bool Function()? sudEnabled, bool Function()? leaderEnabled})
       : _repo = repo ?? GamesRepository(),
         _feed = feed ?? _supabaseFeed,
-        _sudEnabled = sudEnabled ?? _sudSwitch {
+        _sudEnabled = sudEnabled ?? _sudSwitch,
+        _leaderEnabled = leaderEnabled ?? _leaderSwitch {
     _runner = CoalescedRunner(() {
       if (_started) unawaited(refresh()); // an event that was already on its way when we stopped does nothing
     }, window: window);
@@ -32,9 +34,13 @@ class GamesStore extends ChangeNotifier with WidgetsBindingObserver {
   final GamesRepository _repo;
   final GamesChangeFeed _feed;
   final bool Function() _sudEnabled;
+  final bool Function() _leaderEnabled;
 
   /// The panel's "SUD games" switch (Release controls): off = the SUD games are not shown at all, whatever the list holds.
   static bool _sudSwitch() => RemoteConfigController.instance.flag('sud_games_enabled', defaultValue: false);
+
+  /// The third provider's switch (`leader_games_enabled` in the same flags, default off; the server checks it too when it hands out a login token).
+  static bool _leaderSwitch() => RemoteConfigController.instance.flag('leader_games_enabled', defaultValue: false);
   late final CoalescedRunner _runner;
 
   List<MerchantGame>? _games;
@@ -49,7 +55,10 @@ class GamesStore extends ChangeNotifier with WidgetsBindingObserver {
   List<MerchantGame>? get games {
     final all = _games;
     if (all == null) return null;
-    return _sudEnabled() ? all : [for (final g in all) if (!g.isSud) g];
+    // a Play-store build lists no Leader game whatever the switch says (FeatureFlags.leaderComingSoon), so Home, the Games tab and the in-room menu all agree
+    final sud = _sudEnabled(), leader = FeatureFlags.leaderGamesOpen(serverSwitchOn: _leaderEnabled());
+    if (sud && leader) return all;
+    return [for (final g in all) if ((sud || !g.isSud) && (leader || !g.isLeader)) g];
   }
   String? get error => _error;
   bool get started => _started;

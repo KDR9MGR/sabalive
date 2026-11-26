@@ -33,7 +33,9 @@ class MainShell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final session = context.watch<SessionController>();
-    final index = session.tab;
+    // the core-only iPhone build shows Home, Live and Profile only (FeatureFlags.visibleTabs); a tab it hides (an old saved index, a tap that asks for Rankings) shows Home instead
+    final visible = FeatureFlags.visibleTabs();
+    final index = visible.contains(session.tab) ? session.tab : 0;
 
     return Scaffold(
       extendBody: true,
@@ -41,16 +43,17 @@ class MainShell extends StatelessWidget {
         index: index,
         children: [
           const HomeScreen(),
-          // refresh whenever this tab is switched to (tab index 1)
-          MessagesScreen(refreshOn: session, isActive: () => session.tab == 1),
+          // refresh whenever this tab is switched to (tab index 1). A tab the core-only iPhone hides is not even built (no reads, no Realtime), the slot just keeps the indexes in place.
+          if (visible.contains(1)) MessagesScreen(refreshOn: session, isActive: () => session.tab == 1) else const SizedBox.shrink(),
           const LiveFeedScreen(),
-          const RankingsScreen(),
+          if (visible.contains(3)) const RankingsScreen() else const SizedBox.shrink(),
           const ProfileScreen(),
         ],
       ),
       bottomNavigationBar: _BottomBar(
         index: index,
         tabs: _tabs,
+        visible: visible,
         onTap: (i) => session.tab = i,
       ),
     );
@@ -65,10 +68,13 @@ class _TabDef {
 }
 
 class _BottomBar extends StatelessWidget {
-  const _BottomBar({required this.index, required this.tabs, required this.onTap});
+  const _BottomBar({required this.index, required this.tabs, required this.visible, required this.onTap});
 
   final int index;
   final List<_TabDef> tabs;
+
+  /// The indexes of [tabs] that are drawn, in order.
+  final List<int> visible;
   final ValueChanged<int> onTap;
 
   @override
@@ -84,7 +90,7 @@ class _BottomBar extends StatelessWidget {
       ),
       child: Row(
         children: [
-          for (var i = 0; i < tabs.length; i++)
+          for (final i in visible)
             if (i == MainShell._rankingsIndex && index == MainShell._liveIndex && FeatureFlags.gamesEntryVisible)
               _item(
                 icon: Icons.sports_esports_rounded,

@@ -8,24 +8,45 @@ import 'agora_service.dart';
 typedef AgoraChannelSwitch =
     Future<void> Function(RtcEngine engine, {required String newChannelName, required bool asBroadcaster, required bool publishCamera});
 
-/// Moves a live's audio to a PK battle's shared Agora channel while the battle runs, and back to the live's own channel when it ends.
+/// The same move on MS cloud: leave the room this phone is in and join [room] (a battle's `pk-{id}`, or the live's own).
+typedef PkRoomMove = Future<void> Function(String room, {required bool asBroadcaster, required bool publishCamera});
+
+/// Moves a live's audio to a PK battle's shared Agora channel (or, on MS cloud, its shared ROOM: [PkChannelSwitcher.room]) while the battle runs, and back to the live's own channel when it ends.
 ///
 /// Agora has no lighter way to change channel than leave + rejoin, and everybody in both rooms does it (the hosts, the seat guests, the
 /// audience), so the screens call [sync] with what the [PkBattleController] says and this class makes sure each phone ends up in the
 /// right channel exactly once, even if the answers arrive quickly one after another.
 class PkChannelSwitcher {
   PkChannelSwitcher({
-    required this.engine,
+    required RtcEngine? Function() engine,
     required this.ownChannel,
     required this.broadcaster,
     this.publishCamera,
     this.stagger = false,
     this.onError,
     AgoraChannelSwitch? switcher,
-  }) : _switch = switcher ?? _viaAgoraService;
+  })  : _ready = (() => engine() != null),
+        _move = ((channel, {required asBroadcaster, required publishCamera}) =>
+            (switcher ?? _viaAgoraService)(engine()!, newChannelName: channel, asBroadcaster: asBroadcaster, publishCamera: publishCamera));
 
-  /// The engine of this screen (null until it has joined).
-  final RtcEngine? Function() engine;
+  /// The MS cloud version (a live on LiveKit): [ready] is true once this phone is connected, [switchTo] leaves its room and joins another
+  /// (`LiveKitSession.switchRoom`). Everything else is the same as on Agora: who publishes, the camera, the stagger, one switch after the other.
+  PkChannelSwitcher.room({
+    required bool Function() ready,
+    required PkRoomMove switchTo,
+    required this.ownChannel,
+    required this.broadcaster,
+    this.publishCamera,
+    this.stagger = false,
+    this.onError,
+  })  : _ready = ready,
+        _move = switchTo;
+
+  /// Is this phone connected (the engine has joined / the MS cloud room is up)? A switch is never started before that.
+  final bool Function() _ready;
+
+  /// Leaves the room this phone is in and joins the given one.
+  final PkRoomMove _move;
 
   /// The live's own channel (the stream id).
   final String ownChannel;
@@ -40,7 +61,6 @@ class PkChannelSwitcher {
   /// Listeners spread their switch over about 1.5 s, so a room of hundreds does not ask for a token in the same second.
   final bool stagger;
   final void Function(Object error)? onError;
-  final AgoraChannelSwitch _switch;
   final math.Random _random = math.Random();
 
   late String _target = ownChannel;
@@ -57,11 +77,10 @@ class PkChannelSwitcher {
   /// channel again with the role [broadcaster] says now. Outside a battle there is nothing to do: the screen changes the role itself.
   Future<void> reapply() {
     _last = _last.then((_) async {
-      final e = engine();
       final at = _at;
-      if (e == null || at == null || at == ownChannel) return;
+      if (!_ready() || at == null || at == ownChannel) return;
       try {
-        await _switch(e, newChannelName: at, asBroadcaster: broadcaster(true), publishCamera: publishCamera?.call(true) ?? false);
+        await _move(at, asBroadcaster: broadcaster(true), publishCamera: publishCamera?.call(true) ?? false);
       } catch (error) {
         onError?.call(error);
       }
@@ -90,18 +109,16 @@ class PkChannelSwitcher {
   }
 
   Future<void> _go(String target) async {
-    final e = engine();
     // not joined yet (markJoined will come back), already there, or a newer answer already replaced this one
-    if (e == null || _at == null || _at == target || _target != target) return;
+    if (!_ready() || _at == null || _at == target || _target != target) return;
     if (stagger) {
       await Future<void>.delayed(Duration(milliseconds: _random.nextInt(1500)));
       if (_target != target) return;
     }
     try {
       final inBattle = target != ownChannel;
-      await _switch(
-        e,
-        newChannelName: target,
+      await _move(
+        target,
         asBroadcaster: broadcaster(inBattle),
         publishCamera: publishCamera?.call(inBattle) ?? false,
       );

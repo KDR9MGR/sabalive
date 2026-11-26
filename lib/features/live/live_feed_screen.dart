@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart' hide Text;
+import '../../config/feature_flags.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/widgets/pills.dart';
@@ -51,10 +52,11 @@ class _LiveFeedScreenState extends State<LiveFeedScreen> {
                         IconButton(
                             onPressed: () => AppNav.search(context),
                             icon: const Icon(Icons.search_rounded)),
-                        IconButton(
-                            onPressed: () => session.tab = 3,
-                            icon: const Icon(Icons.emoji_events_rounded,
-                                color: AppColors.gold)),
+                        if (FeatureFlags.rankingsVisible)
+                          IconButton(
+                              onPressed: () => session.tab = 3,
+                              icon: const Icon(Icons.emoji_events_rounded,
+                                  color: AppColors.gold)),
                         IconButton(
                             onPressed: () => AppNav.notifications(context),
                             icon: const Icon(Icons.notifications_none_rounded)),

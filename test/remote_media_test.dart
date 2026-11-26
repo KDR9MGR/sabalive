@@ -198,6 +198,9 @@ void main() {
       await t.pump();
       expect(find.byKey(const Key('fallback')), findsOneWidget);
       expect(finished, 1);
+      // the player is released after the widget goes; video_player's dispose() never answers for a player that failed to start, so the release gives up after 4 s
+      await t.pumpWidget(const SizedBox());
+      await t.pump(const Duration(seconds: 5));
     });
   });
 

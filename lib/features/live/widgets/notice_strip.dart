@@ -99,17 +99,23 @@ class NoticeStripItem {
       );
 }
 
+/// How long a strip STAYS on screen (owner, 2026-11-11: "if the strip comes then it should be visible to the user for 3 seconds"). Both strip files slide in (frames 0-13), hold still
+/// (frames 13-72, 2 s at 30 fps) and slide out (frames 72-85); the still part is stretched to this, the slides keep their own speed.
+const Duration kNoticeStripHold = Duration(seconds: 3);
+const int kNoticeStripHoldFromFrame = 13;
+const int kNoticeStripHoldToFrame = 72;
+
 /// Plays strips one after another in a lane of their own (like the level join banners): they never wait behind a gift effect and a busy room cannot pile them up.
-/// Only the last few waiting are kept; with a few waiting each plays faster. The player calls [finish] when its animation ends; the timer is only a backstop.
+/// Only the last few waiting are kept (a strip is never played faster to make room). The player calls [finish] when its animation ends; the timer is only a backstop.
 class NoticeStripController extends ChangeNotifier {
-  NoticeStripController({this.maxQueued = 4, this.hurryAt = 2, this.backstop = const Duration(seconds: 8)});
+  NoticeStripController({this.maxQueued = 4, this.hurryAt = 2, this.backstop = const Duration(seconds: 12)});
 
   final int maxQueued;
 
-  /// With this many waiting, a strip plays at [hurrySpeed].
+  /// Kept for the old call sites; a strip is NEVER hurried any more (owner, 2026-11-11: "the strip is moving very fast ... it should be visible to the user for 3 seconds").
   final int hurryAt;
   final Duration backstop;
-  static const double hurrySpeed = 1.5;
+  static const double hurrySpeed = 1;
 
   final Queue<NoticeStripItem> _queue = Queue();
   NoticeStripItem? _current;
@@ -148,7 +154,7 @@ class NoticeStripController extends ChangeNotifier {
 
   void _startNext() {
     if (_current != null || _queue.isEmpty) return;
-    _speed = _queue.length >= hurryAt ? hurrySpeed : 1;
+    _speed = 1; // never hurried: every strip is on screen for the full [kNoticeStripHold]
     _current = _queue.removeFirst();
     _playId++;
     final id = _playId;
@@ -457,12 +463,15 @@ const double kNoticeCanvasScale = 1.31;
 
 /// Plays one strip: dresses the file with [item], plays it once at [speed] and calls [onFinished] (also when the file or a picture cannot be used, so the lane never stalls).
 class NoticeStripPlayer extends StatefulWidget {
-  const NoticeStripPlayer({super.key, required this.item, required this.onFinished, this.speed = 1, this.loader});
+  const NoticeStripPlayer({super.key, required this.item, required this.onFinished, this.speed = 1, this.loader, this.hold = kNoticeStripHold});
 
   final NoticeStripItem item;
   final double speed;
   final VoidCallback onFinished;
   final NoticeImageLoader? loader;
+
+  /// How long the strip stays in place between its slide in and its slide out.
+  final Duration hold;
 
   @override
   State<NoticeStripPlayer> createState() => _NoticeStripPlayerState();
@@ -494,16 +503,33 @@ class _NoticeStripPlayerState extends State<NoticeStripPlayer> with SingleTicker
       _movie = movie;
       _made = made;
       _ctl.videoItem = movie;
-      final own = _ctl.duration;
-      if (own != null && own > Duration.zero && widget.speed != 1 && widget.speed > 0) {
-        _ctl.duration = Duration(microseconds: (own.inMicroseconds / widget.speed).round());
-      }
       setState(() => _ready = true);
-      await _ctl.forward();
+      await _playStretched(movie);
     } catch (_) {
       // the file or the network failed: say we are done, the next one may play
     }
     _finish();
+  }
+
+  /// Slides in at the file's own speed, STAYS for [NoticeStripPlayer.hold] (the file's still part, stretched), slides out at the file's own speed. A file that is not 85 frames
+  /// long (a replaced art file) is simply played once as it is.
+  Future<void> _playStretched(MovieEntity movie) async {
+    final total = movie.params.frames;
+    var fps = movie.params.fps;
+    if (fps == 0) fps = 20;
+    if (total <= kNoticeStripHoldToFrame || widget.hold <= Duration.zero) {
+      await _ctl.forward();
+      return;
+    }
+    final frameMs = 1000 / fps;
+    final speed = widget.speed > 0 ? widget.speed : 1;
+    final slideIn = Duration(microseconds: (kNoticeStripHoldFromFrame * frameMs * 1000 / speed).round());
+    final slideOut = Duration(microseconds: ((total - kNoticeStripHoldToFrame) * frameMs * 1000 / speed).round());
+    await _ctl.animateTo(kNoticeStripHoldFromFrame / total, duration: slideIn, curve: Curves.linear);
+    if (!mounted) return;
+    await _ctl.animateTo(kNoticeStripHoldToFrame / total, duration: widget.hold, curve: Curves.linear);
+    if (!mounted) return;
+    await _ctl.animateTo(1, duration: slideOut, curve: Curves.linear);
   }
 
   void _finish() {

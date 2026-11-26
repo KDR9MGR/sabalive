@@ -3,15 +3,11 @@ import 'package:flutter/material.dart' hide Text;
 import '../../../core/widgets/level_star.dart';
 import '../../../core/widgets/remote_media.dart';
 import '../../../data/models.dart';
+import '../../../data/vip_perks.dart';
 import '../../../theme/app_colors.dart';
 import '../../../core/i18n/text.dart';
+import '../../vip/vip_decor.dart';
 import 'mentions.dart';
-
-/// How many chat lines the live rooms show at a time (owner, 2026-11-07: "3 chats a time should show"), and how tall one single-line chat is with its spacing (a bubble is about 29 dp
-/// and the list gives each 3 dp above and below). A longer message is taller and so leaves room for fewer lines; older ones are a scroll away.
-const int kLiveChatVisibleLines = 3;
-const double kLiveChatLineExtent = 35;
-const double kLiveChatVisibleHeight = kLiveChatVisibleLines * kLiveChatLineExtent;
 
 /// One line of live-room chat. Shared by the host's screen and the video /
 /// audio viewer screens so they all look the same.
@@ -48,7 +44,59 @@ class LiveChatLineBubble extends StatelessWidget {
       return _StickerBubble(line: line, backgroundAlpha: backgroundAlpha);
     }
 
+    // A VIP's line wears what their VIP gives (owner, 2026-11-11): the golden bubble ("Comment Box") and the coloured name. Nothing to wait for: the first answer is "no perks", the
+    // bubble changes when the (batched, cached) read arrives; the cache tells its listeners only when an answer really changed.
+    return ListenableBuilder(
+      listenable: VipPerksCache.instance,
+      builder: (context, _) => _text(VipPerksCache.instance.perksFor(line.user.id)),
+    );
+  }
+
+  Widget _text(VipPerks perks) {
     final forMe = !line.gift && myName != null && mentionsName(line.text, myName!);
+    final vipBubble = perks.bubble && !line.pinned;
+    final body = RichText(
+      text: TextSpan(
+        style: const TextStyle(fontFamily: 'Poppins', fontSize: 11.5),
+        children: [
+          if (line.pinned)
+            const WidgetSpan(
+              alignment: PlaceholderAlignment.middle,
+              child: Padding(
+                padding: EdgeInsets.only(right: 4),
+                child: Icon(
+                  Icons.push_pin_rounded,
+                  size: 11,
+                  color: Colors.white,
+                ),
+              ),
+            ),
+          TextSpan(
+            text: '${line.user.name}  ',
+            style: perks.colourfulName && !line.gift
+                ? TextStyle(foreground: vipNamePaint(), fontWeight: FontWeight.w700)
+                : TextStyle(
+                    color: line.gift ? AppColors.gold : AppColors.primaryBright,
+                    fontWeight: FontWeight.w600,
+                  ),
+          ),
+          for (final part in line.gift ? [MentionPart(line.text, false)] : parseMentions(line.text))
+            TextSpan(
+              // a tagged name keeps its spaces on screen (it is glued together inside the message)
+              text: part.isMention ? part.text.replaceAll('\u00A0', ' ') : part.text,
+              style: TextStyle(
+                color: line.gift
+                    ? AppColors.gold
+                    : part.isMention
+                        ? AppColors.gold
+                        : Colors.white,
+                fontWeight: line.gift || part.isMention ? FontWeight.w600 : FontWeight.w400,
+              ),
+            ),
+        ],
+      ),
+    );
+    if (vipBubble) return VipBubbleSurface(perks: perks, child: body);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
@@ -60,45 +108,7 @@ class LiveChatLineBubble extends StatelessWidget {
         borderRadius: BorderRadius.circular(14),
         border: forMe ? Border.all(color: AppColors.gold.withValues(alpha: 0.8)) : null,
       ),
-      child: RichText(
-        text: TextSpan(
-          style: const TextStyle(fontFamily: 'Poppins', fontSize: 11.5),
-          children: [
-            if (line.pinned)
-              const WidgetSpan(
-                alignment: PlaceholderAlignment.middle,
-                child: Padding(
-                  padding: EdgeInsets.only(right: 4),
-                  child: Icon(
-                    Icons.push_pin_rounded,
-                    size: 11,
-                    color: Colors.white,
-                  ),
-                ),
-              ),
-            TextSpan(
-              text: '${line.user.name}  ',
-              style: TextStyle(
-                color: line.gift ? AppColors.gold : AppColors.primaryBright,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            for (final part in line.gift ? [MentionPart(line.text, false)] : parseMentions(line.text))
-              TextSpan(
-                // a tagged name keeps its spaces on screen (it is glued together inside the message)
-                text: part.isMention ? part.text.replaceAll('\u00A0', ' ') : part.text,
-                style: TextStyle(
-                  color: line.gift
-                      ? AppColors.gold
-                      : part.isMention
-                          ? AppColors.gold
-                          : Colors.white,
-                  fontWeight: line.gift || part.isMention ? FontWeight.w600 : FontWeight.w400,
-                ),
-              ),
-          ],
-        ),
-      ),
+      child: body,
     );
   }
 }

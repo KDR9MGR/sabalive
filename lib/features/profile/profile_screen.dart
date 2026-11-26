@@ -16,7 +16,7 @@ import '../../state/session_controller.dart';
 import '../../state/wallet_controller.dart';
 import '../../theme/app_colors.dart';
 import 'blocked_users_screen.dart';
-import 'widgets/country_picker.dart';
+import '../vip/vip_decor.dart';
 import 'widgets/profile_header.dart';
 import 'widgets/profile_labels.dart';
 import 'widgets/profile_vip_banner.dart';
@@ -72,12 +72,14 @@ class _ProfileScreenState extends State<ProfileScreen> {
               ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
-                child: ProfileHeader(
+                child: VipCardBackdrop(
+                  userId: user.id,
+                  child: ProfileHeader(
                   photo: _photo(context, user),
                   name: Row(
                     children: [
                       Flexible(
-                        child: Text(user.name,
+                        child: VipName(user.id, user.name,
                             overflow: TextOverflow.ellipsis,
                             style: Theme.of(context).textTheme.titleMedium),
                       ),
@@ -86,11 +88,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
                         Icon(Icons.verified_rounded,
                             color: AppColors.primaryBright, size: 16),
                       ],
-                      // the flag of the country they chose
-                      if (flagOfUser(user) != null) ...[
-                        const SizedBox(width: 6),
-                        CountryFlag(flagOfUser(user), size: 17),
-                      ],
+                      // the flag of the country they chose (their own profile always shows it)
+                      VipFlag(user, size: 17, ownProfile: true),
                     ],
                   ),
                   id: _copyableLine(context, 'ID: ${user.displayId}'),
@@ -119,6 +118,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       charm: user.charmLevel,
                       size: 26,
                     ),
+                  ),
                   ),
                 ),
               ),
@@ -156,14 +156,17 @@ class _ProfileScreenState extends State<ProfileScreen> {
                 ),
               ),
               const SizedBox(height: 18),
-              // the gold VIP strip (back since 2026-11-05): it opens the VIP list (since 2026-11-06; before that the Store's Lucky ID tab). Owner 2026-11-07: "make vip coming soon":
-              // for now it only says so (FeatureFlags.vipComingSoon), and iOS does not show it at all
+              // the gold VIP strip (back since 2026-11-05): it opens the VIP list (since 2026-11-06; before that the Store's Lucky ID tab). It was "coming soon" on 2026-11-07, open from
+              // 2026-11-08, "coming soon" in the +25 bundle (2026-11-12) and open again since 2026-11-14: FeatureFlags.vipComingSoon decides (and while it is true iOS does not show the strip at all)
               if (FeatureFlags.vipStripVisible) ...[
                 ProfileVipBanner(onTap: () => FeatureFlags.vipComingSoon ? _soon(context, 'VIP') : AppNav.vip(context)),
                 const SizedBox(height: 16),
               ],
-              _walletStrip(context, wallet),
-              const SizedBox(height: 20),
+              // the wallet strip (coins, diamonds, Wallet) is not on the core-only iPhone build
+              if (FeatureFlags.walletEntriesVisible) ...[
+                _walletStrip(context, wallet),
+                const SizedBox(height: 20),
+              ],
               _menuGrid(context, user),
               const SizedBox(height: 8),
               _signOut(context),
@@ -362,17 +365,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Widget _menuGrid(BuildContext context, AppUser user) {
+    // The core-only iPhone build (FeatureFlags.iosCoreOnly, docs/IOS_CORE_ONLY.md) keeps only what a live needs: block list, feedback, notifications, language, privacy / help, settings.
+    final full = !FeatureFlags.iosCoreOnly;
     final items = <(IconData, String, VoidCallback)>[
-      (Icons.bar_chart_rounded, 'Creator Dashboard', () => AppNav.hostDashboard(context)),
-      (Icons.account_balance_wallet_rounded, 'Wallet & Earnings', () => AppNav.wallet(context)),
-      (Icons.storefront_rounded, 'Store', () => AppNav.store(context)),
-      (Icons.military_tech_rounded, 'My Level', () => AppNav.myLevel(context)),
-      (Icons.shopping_bag_outlined, 'My Bag', () => AppNav.bag(context)),
-      (Icons.account_circle_outlined, 'Frames', () => AppNav.frames(context)),
-      (Icons.apartment_rounded, 'Apply for Agency', () => AppNav.applyAgency(context)),
-      (Icons.workspace_premium_rounded, 'Badges', () => AppNav.badges(context, user.id)),
-      (Icons.person_add_alt_1_rounded, 'Invite a Friend', () => AppNav.referrals(context)),
-      (Icons.visibility_outlined, 'Profile Visitors', () => AppNav.profileVisitors(context)),
+      if (full) (Icons.bar_chart_rounded, 'Creator Dashboard', () => AppNav.hostDashboard(context)),
+      if (full) (Icons.account_balance_wallet_rounded, 'Wallet & Earnings', () => AppNav.wallet(context)),
+      if (full) (Icons.storefront_rounded, 'Store', () => AppNav.store(context)),
+      if (full) (Icons.military_tech_rounded, 'My Level', () => AppNav.myLevel(context)),
+      if (full) (Icons.shopping_bag_outlined, 'My Bag', () => AppNav.bag(context)),
+      if (full) (Icons.account_circle_outlined, 'Frames', () => AppNav.frames(context)),
+      if (full) (Icons.apartment_rounded, 'Apply for Agency', () => AppNav.applyAgency(context)),
+      if (full) (Icons.workspace_premium_rounded, 'Badges', () => AppNav.badges(context, user.id)),
+      if (full) (Icons.person_add_alt_1_rounded, 'Invite a Friend', () => AppNav.referrals(context)),
+      if (full) (Icons.visibility_outlined, 'Profile Visitors', () => AppNav.profileVisitors(context)),
       (
         Icons.block_rounded,
         'Blocked Users',
@@ -380,13 +385,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
             MaterialPageRoute(builder: (_) => const BlockedUsersScreen())),
       ),
       // entries that only say "coming soon" are hidden on iOS (the App Store refuses placeholder screens)
-      if (FeatureFlags.comingSoonVisible) (Icons.auto_awesome_outlined, 'Room Effects', () => _soon(context, 'Room Effects')),
+      if (FeatureFlags.comingSoonVisible && full) (Icons.auto_awesome_outlined, 'Room Effects', () => _soon(context, 'Room Effects')),
       (Icons.feedback_outlined, 'Feedback', () => AppNav.feedback(context)),
       (Icons.notifications_none_rounded, 'Notifications', () => AppNav.notifications(context)),
       (Icons.translate_rounded, 'Language', () => showLanguagePicker(context)),
       (Icons.shield_outlined, 'Privacy & Safety', () => AppNav.settings(context)),
       (Icons.help_outline_rounded, 'Help & Support', () => AppNav.settings(context)),
-      if (FeatureFlags.comingSoonVisible) (Icons.groups_rounded, 'Family', () => _soon(context, 'Family')),
+      if (FeatureFlags.comingSoonVisible && full) (Icons.groups_rounded, 'Family', () => _soon(context, 'Family')),
       (Icons.settings_outlined, 'Settings', () => AppNav.settings(context)),
     ];
     return Padding(

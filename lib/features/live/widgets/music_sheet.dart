@@ -60,11 +60,28 @@ class _MusicSheet extends StatelessWidget {
                   style: TextStyle(
                       fontSize: 11.5, color: AppColors.textMuted, height: 1.4),
                 ),
+                if (!music.hostHearsOwnMusic) ...[
+                  const SizedBox(height: 4),
+                  const Text(
+                    'Everyone in the live hears the song. You hear it on this phone '
+                    'only when "Only I can hear it" is on (or with headphones, to '
+                    'avoid an echo).',
+                    style: TextStyle(
+                        fontSize: 11.5, color: AppColors.textMuted, height: 1.4),
+                  ),
+                ],
                 if (music.error != null) ...[
                   const SizedBox(height: 8),
                   Text(music.error!,
                       style: const TextStyle(
                           color: AppColors.danger, fontSize: 12)),
+                ],
+                // what the MS cloud mixer found out about this phone's sound (empty on Agora): small, and only once it has something to say
+                if (music.diagnostic.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(music.diagnostic,
+                      style: const TextStyle(
+                          color: AppColors.textMuted, fontSize: 10)),
                 ],
                 const SizedBox(height: 14),
                 if (current == null)

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart' hide Text;
 import 'package:provider/provider.dart';
 
+import '../../../core/media/effect_crash_note.dart';
 import '../../../core/utils/formatters.dart';
 import '../../../core/widgets/app_avatar.dart';
 import '../../../data/models.dart';
@@ -35,12 +36,13 @@ Future<GiftChoice?> showGiftSheet(
   List<AppUser> recipients = const [],
 }) {
   CrashReporting.log('gift sheet opened');
+  EffectCrashNote.instance.begin(); // the sheet decodes a screenful of animations: a phone that dies with it open runs in light mode next time
   return showModalBottomSheet<GiftChoice>(
     context: context,
     isScrollControlled: true,
     backgroundColor: AppColors.bgElevated,
     builder: (_) => _GiftSheet(hostName: hostName, recipients: recipients),
-  );
+  ).whenComplete(EffectCrashNote.instance.end);
 }
 
 /// The panel's gift categories, in the panel's order (Gifts -> category): a tab for each one that has at least one gift.

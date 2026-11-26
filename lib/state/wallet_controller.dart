@@ -5,7 +5,9 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../config/supabase_client.dart';
 import '../core/media/gift_artwork_warmer.dart';
+import '../core/media/device_performance.dart';
 import '../core/media/gift_movie_cache.dart';
+import '../core/utils/errors.dart' show isNetworkError;
 import '../core/widgets/remote_media.dart' show MediaKind, mediaKindFor;
 import '../data/gift_catalog_cache.dart';
 import '../services/crash_reporting.dart';
@@ -104,6 +106,7 @@ class WalletController extends ChangeNotifier {
     unawaited(GiftArtworkWarmer.instance.warm(first).then((_) {
       // the files are on the phone: decode the first screenful of tiles quietly, one every 0.4 s, so the sheet opens with them drawn
       final svgas = [for (final g in first.take(giftsDecodedAtStart)) if (g.iconUrl != null && mediaKindFor(g.iconUrl!) == MediaKind.svga) g.iconUrl!];
+      if (!DevicePerformance.instance.prewarmGiftAnimations) return Future<void>.value(); // light mode: no burst of decoding after sign-in
       return GiftMovieCache.instance.prewarm(svgas);
     }));
   }
@@ -226,8 +229,52 @@ class WalletController extends ChangeNotifier {
   /// hosts (mock data, not yet backed by a real account) are rejected with a clear error rather than silently no-op'ing or crashing on a bad UUID.
   Future<void> sendGift(Gift gift, AppUser receiver, {String? liveStreamId, int quantity = 1}) async {
     CrashReporting.log('gift: sending ${gift.id} x$quantity');
-    await _giftSender.send(gift, receiver, liveStreamId: liveStreamId, quantity: quantity);
+    final before = _coins;
+    try {
+      await _giftSender.send(gift, receiver, liveStreamId: liveStreamId, quantity: quantity);
+    } catch (e) {
+      if (!isNetworkError(e)) rethrow;
+      await _settleAfterNetworkFailure(before, gift.price * quantity);
+    }
     CrashReporting.log('gift: sent ${gift.id} x$quantity');
+  }
+
+  /// What a person is told when a gift's request died on the internet and the server turns out NOT to have charged it.
+  static const String giftNotSentMessage = 'Gift not sent. You were not charged. Check your internet and try again.';
+
+  /// ... and when even that could not be found out (still no connection).
+  static const String giftUnconfirmedMessage = "We couldn't confirm your gift. Check your coins before you send it again.";
+
+  /// A gift's request failed because of the INTERNET (owner, 2026-11-16: a bad connection must not look like an app fault). The request may still have reached the server and
+  /// been charged (the answer is what got lost), and a blind second try would charge twice, so the balance is read from the server: it dropped by at least the gift's price =
+  /// the gift DID go (the room has its chat line; this returns normally and the sender plays their own effect as usual); it did not = [giftNotSentMessage]; it could not be read =
+  /// [giftUnconfirmedMessage]. [minCost] is price x quantity for one person (a gift to everyone costs more, never less).
+  Future<void> _settleAfterNetworkFailure(int coinsBefore, int minCost) async {
+    final now = await _readCoinsNow();
+    switch (settleGift(before: coinsBefore, minCost: minCost, now: now)) {
+      case GiftSettlement.charged:
+        CrashReporting.log('gift: network failure but the server had charged it ($coinsBefore -> $now)');
+        _coins = now!;
+        notifyListeners();
+      case GiftSettlement.notCharged:
+        CrashReporting.log('gift: network failure, not charged');
+        throw Exception(giftNotSentMessage);
+      case GiftSettlement.unknown:
+        CrashReporting.log('gift: network failure, balance not readable');
+        throw Exception(giftUnconfirmedMessage);
+    }
+  }
+
+  /// The balance straight from the server (the cached one may be stale after a dropped connection); null when that cannot be read either.
+  Future<int?> _readCoinsNow() async {
+    final uid = _profileId;
+    if (uid == null) return null;
+    try {
+      final row = await supabase.from('wallets').select('coins').eq('profile_id', uid).maybeSingle().timeout(const Duration(seconds: 8));
+      return (row?['coins'] as num?)?.toInt();
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Sends [gift] x [quantity] to everyone in the room as ONE server action: the host and whoever is on a seat, never the sender. The server charges
@@ -243,7 +290,15 @@ class WalletController extends ChangeNotifier {
     required List<AppUser> fallbackRecipients,
   }) async {
     CrashReporting.log('gift: sending ${gift.id} x$quantity to all');
-    final people = await _giftSender.sendToAll(gift, liveStreamId: liveStreamId, quantity: quantity, fallbackRecipients: fallbackRecipients);
+    final before = _coins;
+    int people;
+    try {
+      people = await _giftSender.sendToAll(gift, liveStreamId: liveStreamId, quantity: quantity, fallbackRecipients: fallbackRecipients);
+    } catch (e) {
+      if (!isNetworkError(e)) rethrow;
+      await _settleAfterNetworkFailure(before, gift.price * quantity);
+      people = fallbackRecipients.length; // it went through, but the count was lost with the answer: the people we were sending to
+    }
     CrashReporting.log('gift: sent ${gift.id} x$quantity to $people');
     return people;
   }

@@ -70,8 +70,9 @@ class _GoLiveSetupScreenState extends State<GoLiveSetupScreen> {
         title: title,
         category: _category,
         mode: _pkLayer ? (_pkVideo ? LiveMode.video : LiveMode.audio) : _mode,
-        // a host who chose PK needs Agora (PK battles move people between Agora channels; MS cloud has none yet): everything else uses the provider of this build
-        provider: _mode == LiveMode.pk ? RtcProvider.agora : null,
+        // The PK layer (an audio or video live that opens the invite) runs on whichever server the live is on: the battle moves everybody between Agora channels or MS cloud rooms.
+        // Only the OLD standalone PK screens (`pk_layer` off, the emergency fallback) need Agora; everything else uses the provider of this build.
+        provider: (_mode == LiveMode.pk && !_pkLayer) ? RtcProvider.agora : null,
       );
       // an MS cloud live mints its own token inside the connection; only an Agora live needs one here
       final token = stream.onLiveKit
@@ -169,7 +170,8 @@ class _GoLiveSetupScreenState extends State<GoLiveSetupScreen> {
                 ),
                 const SizedBox(height: 20),
                 SegmentedTabs(
-                  tabs: const ['Video', 'Audio', 'PK'],
+                  // the core-only iPhone build shows the PK tab only when the server has PK on (never a "coming soon" tab)
+                  tabs: FeatureFlags.pkTabVisible ? const ['Video', 'Audio', 'PK'] : const ['Video', 'Audio'],
                   index: _mode.index,
                   onChanged: (i) {
                     final mode = LiveMode.values[i];
@@ -199,12 +201,14 @@ class _GoLiveSetupScreenState extends State<GoLiveSetupScreen> {
                         onSelected: (_) => setState(() => _pkVideo = false),
                       ),
                       const SizedBox(width: 8),
-                      ChoiceChip(
-                        key: const ValueKey('go-live-pk-video'),
-                        label: Text(FeatureFlags.pkVideoEnabled ? 'Video PK' : 'Video PK (soon)'),
-                        selected: _pkVideo,
-                        onSelected: FeatureFlags.pkVideoEnabled ? (_) => setState(() => _pkVideo = true) : null,
-                      ),
+                      // "Video PK (soon)" is not shown on the core-only iPhone build: the chip appears when video PK is really on
+                      if (FeatureFlags.pkVideoChipVisible)
+                        ChoiceChip(
+                          key: const ValueKey('go-live-pk-video'),
+                          label: Text(FeatureFlags.pkVideoEnabled ? 'Video PK' : 'Video PK (soon)'),
+                          selected: _pkVideo,
+                          onSelected: FeatureFlags.pkVideoEnabled ? (_) => setState(() => _pkVideo = true) : null,
+                        ),
                     ],
                   ),
                   const SizedBox(height: 8),

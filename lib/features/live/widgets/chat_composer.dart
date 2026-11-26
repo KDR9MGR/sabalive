@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../../../core/widgets/app_avatar.dart';
 import '../../../data/models.dart';
+import '../../../services/crash_reporting.dart';
 import '../../../theme/app_colors.dart';
 import '../../../core/i18n/text.dart';
 import 'mentions.dart';
@@ -54,6 +55,14 @@ class _LiveChatComposerState extends State<LiveChatComposer> {
   /// There is something to send (and chat is on): the Send button exists only then. Kept as a flag so the button is rebuilt when this FLIPS, not on every key.
   bool _canSend = false;
   DateTime? _lastSend;
+
+  /// The finger that went down on the Send button: its id and where it touched the SCREEN. A tap is judged by the screen positions of the touch down and the touch up (or cancel), not by
+  /// where the button is when the finger lifts: the button can move under a finger (the keyboard closing drops the whole bar), and the system can cancel a touch near the screen's edge.
+  int? _touchId;
+  Offset _touchAt = Offset.zero;
+
+  /// How far a finger may drift between going down and coming up and still be a tap (Flutter's own tap slop is 18).
+  static const double _tapSlop = 18;
 
   @override
   void initState() {
@@ -119,12 +128,26 @@ class _LiveChatComposerState extends State<LiveChatComposer> {
   }
 
   /// The Send button answers through two doors (a tap, and a finger lifted on it); whichever comes first sends and the other is ignored.
-  void _submitFromButton() {
+  void _submitFromButton([String door = 'tap']) {
     final now = DateTime.now();
     final last = _lastSend;
     if (last != null && now.difference(last) < const Duration(milliseconds: 500)) return;
     _lastSend = now;
+    // a line on the crash report of this session: if a phone ever says "Send does nothing", the report shows which door the touch came through
+    CrashReporting.log('chat send via $door (${widget.controller.text.trim().length} chars)');
     _submit();
+  }
+
+  void _touchDown(PointerDownEvent e) {
+    _touchId = e.pointer;
+    _touchAt = e.position;
+  }
+
+  /// The touch ended ([lost] = the system cancelled it). It is a tap when it stayed where it began: a cancelled touch that never moved is a tap the system took away, so it sends too.
+  void _touchEnd(PointerEvent e, {required bool lost}) {
+    if (_touchId != e.pointer) return;
+    _touchId = null;
+    if ((e.position - _touchAt).distance <= _tapSlop) _submitFromButton(lost ? 'cancelled touch' : 'touch');
   }
 
   @override
@@ -213,25 +236,25 @@ class _LiveChatComposerState extends State<LiveChatComposer> {
     );
   }
 
-  /// The round Send button at the right end of the pill; it exists only while there is something to send. Its target is 48 x 44 (the circle is 34) and it answers both a tap and a
-  /// finger lifted on it ([_submitFromButton] makes sure only one of them sends), so a gesture elsewhere on the screen cannot take the touch away from it.
+  /// The round Send button at the right end of the pill; it exists only while there is something to send. Its target is 56 x 44 (the circle is 34, so it sits a little in from the screen's
+  /// edge) and it answers three doors, whichever comes first (the others are ignored by [_submitFromButton]): a touch that began and ended on the same spot (judged on the SCREEN, so a
+  /// button that moves under the finger or a touch the system cancels still counts), a tap, and the screen reader's tap. A finger that slides away before lifting does not send.
   Widget _sendButton() {
-    const target = Size(48, 44);
+    const target = Size(56, 44);
     return Semantics(
       button: true,
       label: tr('Send'),
-      onTap: _submitFromButton,
+      onTap: () => _submitFromButton('screen reader'),
       excludeSemantics: true,
       child: Listener(
         key: const ValueKey('live-chat-send'),
         behavior: HitTestBehavior.opaque,
-        onPointerUp: (e) {
-          // lifted ON the button (a finger that slid away is not a tap)
-          if ((Offset.zero & target).inflate(10).contains(e.localPosition)) _submitFromButton();
-        },
+        onPointerDown: _touchDown,
+        onPointerUp: (e) => _touchEnd(e, lost: false),
+        onPointerCancel: (e) => _touchEnd(e, lost: true),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onTap: _submitFromButton,
+          onTap: () => _submitFromButton('tap'),
           child: SizedBox(
             width: target.width,
             height: target.height,

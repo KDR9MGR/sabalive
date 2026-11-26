@@ -1,3 +1,5 @@
+import '../../../core/media/device_performance.dart';
+import '../../../core/media/effect_crash_note.dart';
 import '../../../core/media/gift_movie_cache.dart';
 import 'dart:async';
 import 'dart:collection';
@@ -9,6 +11,7 @@ import '../../../core/media/effect_sound.dart';
 import '../../../core/widgets/remote_media.dart';
 import 'join_banner.dart';
 import 'notice_strip.dart';
+import 'room_effect_switch.dart';
 import '../../../state/remote_config_controller.dart';
 import '../../../data/models.dart';
 import '../../../data/notice_feed.dart';
@@ -180,7 +183,7 @@ Set<String>? parseUuidSet(Object? raw) {
 /// carrying `entry_item_ids` when somebody walks in with an entry effect.
 class RoomEffectController extends ChangeNotifier {
   RoomEffectController({
-    this.maxQueued = 6,
+    int? maxQueued,
     this.maxPlayTime = const Duration(seconds: 15),
     this.margin = const Duration(seconds: 3),
     this.longestEffect = const Duration(seconds: 60),
@@ -193,7 +196,8 @@ class RoomEffectController extends ChangeNotifier {
     bool prewarmNotices = false,
     Stream<FeedNotice>? noticeFeed,
     this.levelImageFor,
-  })  : _prefetch = prefetch ?? _defaultPrefetch,
+  })  : maxQueued = maxQueued ?? DevicePerformance.instance.maxQueuedEffects, // 6; 2 in light mode
+        _prefetch = prefetch ?? _defaultPrefetch,
         banners = banners ?? JoinBannerController(),
         notices = notices ?? NoticeStripController(),
         _noticesOn = noticesOn ?? _noticesFromConfig {
@@ -584,8 +588,16 @@ class _RoomEffectViewState extends State<_RoomEffectView> {
   // the sound the panel attached, started together with the picture and stopped with it
   EffectSound? _sound;
 
+  /// Does this phone play the effect's sound right now? The old rule (see [RoomEffect.playSound]) and the person's own Room Effect switch (it mutes GIFT sounds for them, so a microphone
+  /// near the speaker does not send a gift's sound back into the live): read each time, so a change takes effect with the next effect.
+  bool get _audible => effectSoundAudible(
+        receiverRule: widget.effect.playSound,
+        isGift: widget.effect.kind == RoomEffectKind.gift,
+        roomEffectOn: RoomEffectSwitch.instance.on,
+      );
+
   void _startSound() {
-    if (!widget.effect.playSound) return; // this phone is not one of the receivers
+    if (!_audible) return; // this phone is not one of the receivers, or the person muted gift sounds with the Room Effect switch
     final url = widget.effect.soundUrl;
     if (_sound != null || url == null) return;
     _sound = EffectSounds.start(url);
@@ -601,6 +613,7 @@ class _RoomEffectViewState extends State<_RoomEffectView> {
   @override
   void initState() {
     super.initState();
+    EffectCrashNote.instance.begin(); // a gift effect is on screen (ended in dispose)
     final url = widget.effect.mediaUrl;
     if (url == null) {
       // no picture to wait for: the sound goes with the emoji straight away
@@ -618,6 +631,7 @@ class _RoomEffectViewState extends State<_RoomEffectView> {
 
   @override
   void dispose() {
+    EffectCrashNote.instance.end();
     _stillTimer?.cancel();
     unawaited(_sound?.stop());
     super.dispose();
@@ -644,11 +658,12 @@ class _RoomEffectViewState extends State<_RoomEffectView> {
               loop: false,
               // a gift sent again (10x, or by several people) plays from the decoded movie kept in memory instead of decoding the file each time
               svgaLoader: GiftMovieCache.instance.load,
-              // an MP4 effect carries its own soundtrack: it is heard only on the phones the gift was sent to (see RoomEffect.playSound)
-              muted: !e.playSound,
+              // an MP4 effect carries its own soundtrack: it is heard only on the phones the gift was sent to (see RoomEffect.playSound), and not by a person who switched Room Effect on
+              muted: !_audible,
               speed: widget.speed,
-              // a separate sound from the panel replaces the video's own soundtrack
-              silenceEmbeddedAudio: e.soundUrl != null,
+              // a separate sound from the panel replaces the file's own soundtrack. The file's own audio is silenced too when this phone must not play the sound ([_audible]): an MP4's
+              // soundtrack listens to `muted`, but an SVGA carries audio layers of its own that ONLY this flag silences (the Room Effect switch did nothing for SVGA gifts without it)
+              silenceEmbeddedAudio: e.soundUrl != null || !_audible,
               fit: e.fillScreen ? BoxFit.cover : BoxFit.contain,
               onPlaying: (expected) {
                 _startSound();

@@ -1,4 +1,5 @@
 import '../../profile/widgets/profile_labels.dart';
+import '../../vip/vip_decor.dart';
 import 'package:flutter/material.dart' hide Text;
 
 import '../../../core/utils/errors.dart';
@@ -48,24 +49,35 @@ Future<void> showUserActionsSheet(
           mainAxisSize: MainAxisSize.min,
           children: [
             const SizedBox(height: 14),
-            // bigger when there is a frame, so the picture stays near 41 (a frame needs a box of at least kFrameMinSize)
-            AppAvatar(
-              name: user.name,
-              imageUrl: user.avatarUrl,
-              frameUrl: user.frameUrl,
-              size: AppAvatar.showsFrame(72, user.frameUrl) ? 72 : 54,
-            ),
-            const SizedBox(height: 8),
-            Text(user.name, style: const TextStyle(fontFamily: 'Poppins', fontWeight: FontWeight.w700, fontSize: 15)),
-            if (moderation.isAdmin(user.id))
-              const Padding(
-                padding: EdgeInsets.only(top: 2),
-                child: Text('Room admin', style: TextStyle(fontSize: 11.5, color: AppColors.gold)),
+            // a person with VIP "Short Profile Decoration" has this card on a golden backdrop (nothing changes for anybody else)
+            VipCardBackdrop(
+              userId: user.id,
+              margin: const EdgeInsets.symmetric(horizontal: 16),
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // bigger when there is a frame, so the picture stays near 41 (a frame needs a box of at least kFrameMinSize)
+                  AppAvatar(
+                    name: user.name,
+                    imageUrl: user.avatarUrl,
+                    frameUrl: user.frameUrl,
+                    size: AppAvatar.showsFrame(72, user.frameUrl) ? 72 : 54,
+                  ),
+                  const SizedBox(height: 8),
+                  VipName(user.id, user.name, style: const TextStyle(fontFamily: 'Poppins', fontWeight: FontWeight.w700, fontSize: 15)),
+                  if (moderation.isAdmin(user.id))
+                    const Padding(
+                      padding: EdgeInsets.only(top: 2),
+                      child: Text('Room admin', style: TextStyle(fontSize: 11.5, color: AppColors.gold)),
+                    ),
+                  // the person's badges and tags, as on their profile (nothing is drawn for someone without any)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    child: ProfileLabelsRow(profileId: user.id, alignment: WrapAlignment.center),
+                  ),
+                ],
               ),
-            // the person's badges and tags, as on their profile (nothing is drawn for someone without any)
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: ProfileLabelsRow(profileId: user.id, alignment: WrapAlignment.center),
             ),
             const SizedBox(height: 6),
             _tile(sheet, 'profile', Icons.person_outline_rounded, 'View profile'),

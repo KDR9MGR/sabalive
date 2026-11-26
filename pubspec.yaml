@@ -2,7 +2,7 @@ name: sabalive
 description: "SABALIVE - Social live-streaming, video/audio chat and virtual-gifting app."
 publish_to: 'none'
 
-version: 1.0.0+18
+version: 1.0.0+26
 
 environment:
   sdk: ^3.11.3
@@ -50,6 +50,10 @@ dependencies:
   webview_flutter: ^4.14.1
   firebase_crashlytics: ^4.3.10
   livekit_client: ^2.13.2
+  # named here only because lib/services/webrtc_audio_options.dart starts the video library itself (echo cancellation); the version is the one livekit_client already brings
+  flutter_webrtc: ^1.6.3
+  # Google Play's own "in-app update" check (Android only; lib/state/play_update_controller.dart). It only works for a copy installed from Play: a sideloaded APK gets an error and is left alone.
+  in_app_update: ^4.2.5
 
 dev_dependencies:
   flutter_test:
@@ -90,6 +94,7 @@ flutter:
     - assets/cp/
     - assets/notice/
     - assets/seat/
+    - assets/games/leader/
 
   fonts:
     - family: Poppins

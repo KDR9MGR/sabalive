@@ -1,9 +1,46 @@
+import 'dart:async' show TimeoutException;
+import 'dart:io' show HandshakeException, SocketException;
+
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+/// What a person is told when the INTERNET (not the app) let them down.
+const String kNetworkErrorMessage = 'Check your internet connection and try again.';
+
+/// True when [error] is the phone failing to reach the server (no signal, a dropped or very slow connection, a DNS or TLS failure, a client-side timeout) rather than the
+/// server answering "no". Users read the raw text of such an error ("ClientException with SocketException: Failed host lookup ...") as "the app is broken"
+/// (owner, 2026-11-16), so [friendlyError] turns it into [kNetworkErrorMessage].
+///
+/// An answer FROM the server (a Postgrest or function error, an auth refusal) is never a network error, whatever words its message holds ("too many connections").
+bool isNetworkError(Object error) {
+  if (error is SocketException || error is TimeoutException || error is HandshakeException || error is AuthRetryableFetchException) return true;
+  if (error is PlatformException) return error.code == 'network_error';
+  if (error is PostgrestException || error is FunctionException || error is AuthException) return false;
+  final text = error.toString().toLowerCase();
+  const phrases = [
+    'socketexception',
+    'clientexception',
+    'handshakeexception',
+    'timeoutexception',
+    'failed host lookup',
+    'no address associated with hostname',
+    'connection closed',
+    'connection reset',
+    'connection refused',
+    'connection abort',
+    'connection timed out',
+    'network is unreachable',
+    'software caused connection abort',
+    'broken pipe',
+  ];
+  return phrases.any(text.contains);
+}
+
 /// Unwraps Supabase's exception types to their plain message instead of the
 /// verbose `PostgrestException(message: ..., code: ...)` toString().
-String friendlyError(Object error) => switch (error) {
+String friendlyError(Object error) => isNetworkError(error) ? kNetworkErrorMessage : _friendly(error);
+
+String _friendly(Object error) => switch (error) {
       AuthException(:final message) => _authMessage(message),
       PostgrestException() when isMissingOnServer(error) =>
         "This isn't available yet. The server still needs its latest update.",
@@ -64,7 +101,7 @@ String _platformMessage(PlatformException e) => switch (e.code) {
       'channel-error' ||
       'sign_in_failed' =>
         "Google sign-in isn't available on this phone right now. Use your email or phone number instead.",
-      'network_error' => 'Check your internet connection and try again.',
+      'network_error' => kNetworkErrorMessage,
       _ => (e.message?.trim().isNotEmpty ?? false)
           ? e.message!
           : 'Something went wrong on this device. Please try again.',

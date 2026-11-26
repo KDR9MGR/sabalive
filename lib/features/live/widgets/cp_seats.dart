@@ -20,6 +20,17 @@ const List<int> kCpSeats = [kCpSeatLeft, kCpSeatRight];
 
 bool isCpSeat(int seat) => seat == kCpSeatLeft || seat == kCpSeatRight;
 
+/// How many seats an audio room may have in all while the CP seats are on (owner, 2026-11-20: "in audio live when cp seat is added limit seats to 10"): the two CP seats and
+/// eight ordinary ones, two full rows of the grid. Without CP seats the limit is [kMaxAudioSeats] (16). Enforced in the host's app only (Add 4 is greyed out, and switching CP seats on in a
+/// bigger room lowers it): no server rule, so no migration and nothing for an old app to trip over.
+const int kMaxSeatsWithCp = 10;
+
+/// The most ordinary seats the room may have: 16, or 8 while the CP seats are on (always a whole row of [kSeatStep]).
+int maxAudioSeatsFor({required bool cpSeats}) => cpSeats ? ((kMaxSeatsWithCp - kCpSeats.length) ~/ kSeatStep) * kSeatStep : kMaxAudioSeats;
+
+/// The ordinary seat count a room has once the CP seats are switched on: a bigger room is lowered to the limit (8), a smaller one keeps its count.
+int seatCountWithCpOn(int current) => current > maxAudioSeatsFor(cpSeats: true) ? maxAudioSeatsFor(cpSeats: true) : current;
+
 /// The function that seats the caller on [seat]: a couple seat has its own (the ordinary claim_seat refuses a seat above the room's seat count).
 String claimSeatRpc(int seat) => isCpSeat(seat) ? 'claim_cp_seat' : 'claim_seat';
 

@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 
+import '../config/feature_flags.dart';
 import '../config/supabase_client.dart';
+import 'leader_game_icons.dart';
 
 /// Our merchant identity at the Tulasi game platform. It appears in every game URL, so it is not a secret.
 const int kTulasiMerchantId = 1503251;
@@ -11,10 +13,22 @@ const String kTulasiDefaultGameDomain = 'https://gamesp.tulasigame.com/';
 /// The platform's room id (it asked for 111 for now).
 const int kTulasiRoomId = 111;
 
-/// Who runs a game: Tulasi (a game URL we open) or SUD (its web SDK, in a page of ours, see `supabase/functions/sud`).
-enum GameProvider { tulasi, sud }
+/// Who runs a game: Tulasi (a game URL we open), SUD (its native SDK, see `supabase/functions/sud`) or Leader (a game address from the company's list that we open with the
+/// player's uid, a login token and the language, see `docs/LEADER_GAMES.md`).
+enum GameProvider { tulasi, sud, leader }
 
-/// One game we can open: a Tulasi game (the `merchant_games` table, filled by the `tulasi` Edge Function) or a SUD game (`sud_games`, kept from the panel).
+/// The addresses a Leader game can be opened at (the company's list gives at least one): a full-screen page, an "HD" half-screen page (750 x 1044) and a plain half-screen page (1 : 1).
+class LeaderUrls {
+  const LeaderUrls({this.hd, this.full, this.half});
+  final String? hd;
+  final String? full;
+  final String? half;
+
+  bool get isEmpty => hd == null && full == null && half == null;
+}
+
+/// One game we can open: a Tulasi game (the `merchant_games` table, filled by the `tulasi` Edge Function), a SUD game (`sud_games`, kept from the panel) or a Leader game
+/// (`leader_games`, filled from the company's list).
 class MerchantGame {
   const MerchantGame({
     required this.id,
@@ -27,6 +41,7 @@ class MerchantGame {
     this.aspect,
     this.usesCoins = false,
     this.addedAt,
+    this.leader,
   });
 
   factory MerchantGame.fromRow(Map<String, dynamic> row) => MerchantGame(
@@ -51,6 +66,19 @@ class MerchantGame {
         aspect: (row['aspect'] as num?)?.toDouble(),
         usesCoins: row['uses_coins'] == true,
         addedAt: _date(row['added_at']),
+      );
+
+  /// A row of `leader_games`. Its id starts at 2,000,000 (never meets a Tulasi or SUD id); the company's own game id stays in [identification] (`leader-<id>`).
+  /// Their list has no pictures: [imageUrl] is empty unless a row was given one by hand, and the card then draws the picture bundled in the app ([iconAsset]) or a plain tile.
+  factory MerchantGame.fromLeaderRow(Map<String, dynamic> row) => MerchantGame(
+        id: (row['id'] as num).toInt(),
+        name: (row['name'] as String?)?.trim() ?? '',
+        identification: 'leader-${row['provider_game_id']}',
+        imageUrl: _clean(row['image_url']),
+        provider: GameProvider.leader,
+        usesCoins: row['uses_coins'] != false,
+        addedAt: _date(row['added_at']),
+        leader: LeaderUrls(hd: _clean(row['hd_url']), full: _clean(row['full_url']), half: _clean(row['half_url'])),
       );
 
   static DateTime? _date(Object? v) => v is String ? DateTime.tryParse(v) : null;
@@ -82,13 +110,20 @@ class MerchantGame {
   /// When we first stored the game (the database's `added_at`), for "Newest / Oldest". Null on a server that does not have the column yet.
   final DateTime? addedAt;
 
+  /// A Leader game's addresses (null for the others).
+  final LeaderUrls? leader;
+
+  /// The picture bundled in the app for a Leader game that has no `image_url` (see `leader_game_icons.dart`); null for every other game.
+  String? get iconAsset => isLeader && imageUrl == null ? leaderIconAsset(name) : null;
+
   /// A game you stake coins in: every Tulasi game, and a SUD game marked as a coin game. The others are party games.
   bool get stakesCoins => !isSud || usesCoins;
 
   bool get isSud => provider == GameProvider.sud;
+  bool get isLeader => provider == GameProvider.leader;
 
-  /// Can it be opened at all (it needs a path)?
-  bool get launchable => identification != null;
+  /// Can it be opened at all (it needs a path; a Leader game needs an address)?
+  bool get launchable => identification != null && (!isLeader || !(leader?.isEmpty ?? true));
 }
 
 /// How much a game was opened in the last 14 days: times, and by how many different people (`game_popularity`, rebuilt every 15 minutes).
@@ -112,6 +147,18 @@ class GameSession {
     final url = raw is String ? Uri.tryParse(raw) : null;
     if (url == null || url.scheme != 'https' || url.host.isEmpty) throw Exception('This game is not available right now');
     return GameSession(token: '', uid: 0, url: url, aspect: (j['aspect'] as num?)?.toDouble());
+  }
+
+  /// The answer of `leader_start_game`: `{ ok, token, uid, msg }`. A refusal carries the sentence to show; the token is never logged.
+  factory GameSession.fromLeader(Map<dynamic, dynamic> j) {
+    if (j['ok'] != true) {
+      final msg = j['msg'];
+      throw Exception(msg is String && msg.trim().isNotEmpty ? msg : 'This game is not available right now');
+    }
+    final token = j['token'];
+    final uid = int.tryParse('${j['uid']}');
+    if (token is! String || token.isEmpty || uid == null) throw Exception('This game is not available right now');
+    return GameSession(token: token, uid: uid);
   }
 
   final String token;
@@ -177,15 +224,21 @@ GameNavigation decideGameNavigation(String url, {required String gameHost}) {
 String _withoutWww(String host) => host.startsWith('www.') ? host.substring(4) : host;
 
 class GamesRepository {
-  GamesRepository({@visibleForTesting Future<dynamic> Function(String function, Map<String, dynamic> body)? invoke})
-      : _invoke = invoke ?? _invokeFunction;
+  GamesRepository({
+    @visibleForTesting Future<dynamic> Function(String function, Map<String, dynamic> body)? invoke,
+    @visibleForTesting Future<dynamic> Function(String function)? rpc,
+  })  : _invoke = invoke ?? _invokeFunction,
+        _rpc = rpc ?? _callRpc;
 
   final Future<dynamic> Function(String function, Map<String, dynamic> body) _invoke;
+  final Future<dynamic> Function(String function) _rpc;
 
   static Future<dynamic> _invokeFunction(String function, Map<String, dynamic> body) async =>
       (await supabase.functions.invoke(function, body: body)).data;
 
-  /// The enabled games: Tulasi's in the platform's order, then SUD's in the panel's order.
+  static Future<dynamic> _callRpc(String function) => supabase.rpc(function);
+
+  /// The enabled games: Tulasi's in the platform's order, then SUD's in the panel's order, then Leader's.
   Future<List<MerchantGame>> games() async {
     // status 1 = on in Tulasi's dashboard; hidden = switched off on OUR side from the panel's Games page (a Sync never changes it)
     final rows = await supabase.from('merchant_games').select().eq('status', 1).eq('hidden', false).order('sort_order', ascending: true);
@@ -193,7 +246,22 @@ class GamesRepository {
       for (final r in rows)
         if ((r['name'] as String?)?.trim().isNotEmpty == true) MerchantGame.fromRow(r),
       ...await _sudGames(),
+      ...await _leaderGames(),
     ];
+  }
+
+  /// Leader's games. Never fails the list: a server without the table (an older database) or a failed read simply has none, and the other providers' still show.
+  Future<List<MerchantGame>> _leaderGames() async {
+    if (FeatureFlags.leaderComingSoon) return const []; // a Play-store build: "coming soon", nothing to read
+    try {
+      final rows = await supabase.from('leader_games').select().eq('status', 1).eq('hidden', false).order('sort_order', ascending: true).order('id', ascending: true);
+      return [
+        for (final r in rows)
+          if ((r['name'] as String?)?.trim().isNotEmpty == true) MerchantGame.fromLeaderRow(Map<String, dynamic>.from(r)),
+      ];
+    } catch (_) {
+      return const [];
+    }
   }
 
   /// What the games were opened how often in the last 14 days, by the game's id. Never fails the list: a server without the table (an older
@@ -213,6 +281,7 @@ class GamesRepository {
 
   /// Tells the server that this person opened [game] (it counts once a minute per person and game). Never fails the launch.
   Future<void> recordPlay(MerchantGame game) async {
+    if (game.isLeader) return; // not counted (yet): the server's play log knows only the other two providers' ids
     try {
       await supabase.rpc('record_game_play', params: {'p_game_id': game.id});
     } catch (_) {
@@ -237,6 +306,12 @@ class GamesRepository {
   /// database the same questions (and, for a coin game, the coin switch), mints the login code and answers with the address of our game page.
   /// [roomId] is the live the person is in, so everyone in that live plays together; without one the table is the person's own. [lang] is the app language.
   Future<GameSession> start(MerchantGame game, {String? roomId, String lang = 'en'}) async {
+    if (game.isLeader) {
+      // a login token for this player (the database checks 18+, ghosts and the switches); the game's own server sends it back to our `leader` function
+      final data = await _rpc('leader_start_game');
+      if (data is! Map) throw Exception('This game is not available right now');
+      return GameSession.fromLeader(data);
+    }
     if (game.isSud) {
       final data = await _invoke('sud/launch', {'gameId': game.id, if (roomId != null && roomId.isNotEmpty) 'roomId': roomId, 'lang': lang});
       if (data is! Map) throw Exception('This game is not available right now');

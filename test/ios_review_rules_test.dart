@@ -29,14 +29,23 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     await I18n.set(languageByCode('en'));
   });
-  tearDown(() => FeatureFlags.isIOSOverride = null);
+  tearDown(() {
+    FeatureFlags.isIOSOverride = null;
+    FeatureFlags.iosCoreOnlyOverride = null;
+    FeatureFlags.vipComingSoonOverride = null;
+  });
 
-  test('VIP is open (owner, 2026-11-09), whatever the server says: the profile strip opens the VIP list on Android and on iOS', () {
-    expect(FeatureFlags.vipComingSoon, isFalse);
+  test('VIP is "coming soon" in every build (owner, 2026-11-20): the profile strip says so on Android, and the iPhone hides it like every other coming-soon entry; only an explicit VIP_COMING_SOON=false build opens it', () {
+    expect(FeatureFlags.vipComingSoon, isTrue, reason: 'no define = coming soon');
     FeatureFlags.isIOSOverride = false;
-    expect(FeatureFlags.vipStripVisible, isTrue);
+    expect(FeatureFlags.vipStripVisible, isTrue, reason: 'Android: the strip is there and says "coming soon"');
     FeatureFlags.isIOSOverride = true;
+    FeatureFlags.iosCoreOnlyOverride = false;
+    expect(FeatureFlags.vipStripVisible, isFalse, reason: 'App Store review: no entry that only says "coming soon"');
+    FeatureFlags.vipComingSoonOverride = false; // a build made with VIP_COMING_SOON=false
     expect(FeatureFlags.vipStripVisible, isTrue);
+    FeatureFlags.iosCoreOnlyOverride = true;
+    expect(FeatureFlags.vipStripVisible, isFalse, reason: 'docs/IOS_CORE_ONLY.md');
   });
 
   group('the rules', () {
@@ -124,7 +133,7 @@ void main() {
       await open(t);
       await t.tap(find.text('Help & FAQ'));
       await t.pumpAndSettle();
-      expect(find.textContaining('Need a hand? Email support@sabalive.app'), findsOneWidget);
+      expect(find.textContaining('Need a hand? Email sabalive35@gmail.com'), findsOneWidget);
       expect(find.textContaining('alpha'), findsNothing);
     });
   });

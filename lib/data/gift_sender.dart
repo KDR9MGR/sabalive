@@ -99,3 +99,15 @@ class GiftSender {
     return sent;
   }
 }
+
+/// What a dropped connection left behind for a gift (see `WalletController.sendGift`).
+enum GiftSettlement { charged, notCharged, unknown }
+
+/// A gift's request failed on the internet, so nobody knows whether the server charged it. [before] is the balance the app held when it sent, [now] the balance read
+/// from the server afterwards (null = it could not be read), [minCost] the least the gift costs (price x quantity for one person). A drop of at least that much means the
+/// gift DID go through (the answer is what was lost), no drop means it did not, and no reading means nobody knows: in that last case the person is told to look at their coins
+/// first, never to just send again, because sending again could charge twice.
+GiftSettlement settleGift({required int before, required int minCost, required int? now}) {
+  if (now == null) return GiftSettlement.unknown;
+  return now <= before - minCost ? GiftSettlement.charged : GiftSettlement.notCharged;
+}

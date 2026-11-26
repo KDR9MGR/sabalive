@@ -12,6 +12,8 @@ import '../../state/auth_controller.dart';
 import '../../theme/app_colors.dart';
 import 'game_panel.dart';
 import 'game_webview_screen.dart';
+import 'leader_game_screen.dart';
+import 'leader_launch.dart';
 import 'sud_game_screen.dart';
 import 'sud_launch.dart';
 import '../../core/i18n/text.dart';
@@ -23,6 +25,11 @@ typedef OpenGame = Future<GameExit?> Function(BuildContext context, MerchantGame
 /// (dimmed), stays visible above it. `Navigator.of(context)` is the live room's own navigator while a live is on screen, so the live
 /// keeps running behind; a plain full-screen route here would replace it.
 Future<GameExit?> openGameInWebView(BuildContext context, MerchantGame game, GameSession session) {
+  if (game.isLeader) {
+    // the company's page, opened with this player's uid and the login token of this launch; a game with no usable address is refused here, before a panel opens
+    if (leaderGameAddress(game, uid: '${session.uid}', token: session.token, lang: 'en-US') == null) throw Exception('This game is not available right now');
+    return showGamePanel<GameExit>(context, page: LeaderGameScreen(game: game, session: session));
+  }
   final sud = session.url != null; // a SUD game is described by the address our server gave, at the proportions SUD gave it; a Tulasi game builds its URL here
   if (sud) {
     // SUD's NATIVE SDK (their plugin) plays it in the panel: their web SDK is refused for our app (error 10005) and SUD says the games are for Android and iOS
@@ -78,14 +85,15 @@ class GameLauncher {
   GamesRepository get _repo => repo ?? GamesRepository();
 
   String _noticeKey(BuildContext context, MerchantGame game) =>
-      'games.notice.${game.isSud ? 'sud.' : ''}v1.${(userId ?? (c) => c.read<AuthController>().user?.id)(context) ?? 'anon'}';
+      'games.notice.${game.isSud ? 'sud.' : game.isLeader ? 'leader.' : ''}v1.${(userId ?? (c) => c.read<AuthController>().user?.id)(context) ?? 'anon'}';
 
   Future<bool> _noticeAccepted(BuildContext context, MerchantGame game) async {
     final key = _noticeKey(context, game);
     final prefs = await SharedPreferences.getInstance();
     if (prefs.getBool(key) == true) return true;
     if (!context.mounted) return false;
-    final ok = await showGamesNotice(context, providerDecidesResults: !game.isSud);
+    // "may adjust outcomes" is what Tulasi's own guide says about THEIR games; nothing is claimed about the other providers' results either way
+    final ok = await showGamesNotice(context, providerDecidesResults: game.provider == GameProvider.tulasi);
     if (ok) await prefs.setBool(key, true);
     return ok;
   }

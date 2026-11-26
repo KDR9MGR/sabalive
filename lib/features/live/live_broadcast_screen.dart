@@ -15,6 +15,7 @@ import '../../services/crash_reporting.dart';
 import '../../state/pk_battle_controller.dart';
 import '../../config/supabase_client.dart';
 import '../../core/utils/errors.dart';
+import '../../core/utils/send_failure.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/utils/ids.dart';
 import '../../core/utils/share_links.dart';
@@ -22,7 +23,9 @@ import '../../core/utils/share_sheet.dart';
 import '../../core/utils/viewer_list_sheet.dart';
 import '../../core/utils/viewer_picker_sheet.dart';
 import '../../core/widgets/app_avatar.dart';
+import '../../core/network/room_link.dart';
 import '../../core/widgets/connection_banner.dart';
+import '../../services/agora_link.dart';
 import '../../core/widgets/keyboard_lift.dart';
 import '../../data/live_emojis_repository.dart';
 import '../../data/level_banner_images.dart';
@@ -32,7 +35,9 @@ import '../../state/room_moderation.dart';
 import '../../data/social_repository.dart';
 import '../../router/app_nav.dart';
 import '../../services/agora_errors.dart';
+import '../../services/beauty_filter.dart';
 import '../../services/agora_service.dart';
+import '../../services/livekit_music_engine.dart';
 import '../../services/livekit_session.dart';
 import '../../services/local_music_service.dart';
 import '../../data/store_repository.dart';
@@ -42,6 +47,7 @@ import '../../state/live_streams_controller.dart';
 import '../../state/wallet_controller.dart';
 import '../../theme/app_colors.dart';
 import '../messages/messages_screen.dart';
+import 'seat_move.dart';
 import 'widgets/chat_composer.dart';
 import 'widgets/room_admins_sheet.dart';
 import 'widgets/emote_overlay.dart';
@@ -65,6 +71,7 @@ import 'widgets/speaking_waves.dart';
 import 'widgets/pk_battle_arena.dart';
 import 'widgets/pk_battle_widgets.dart';
 import 'widgets/stream_diamonds.dart';
+import 'widgets/room_effect_tool.dart';
 import 'widgets/tool_grid.dart';
 import '../../core/i18n/text.dart';
 
@@ -241,7 +248,7 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
     _subscribeSeats();
     if (!widget.audioOnly) _subscribeSeatRequests();
     // PK battles move people between Agora channels: an MS cloud live has none yet
-    if (!_onLiveKit) _startPk();
+    _startPk(); // on MS cloud too: the battle moves everybody between rooms (PkChannelSwitcher.room)
     if (widget.audioOnly) {
       // Audio rooms no longer give the host a seat of their own outside the
       // numbered grid — the host just occupies seat 1 like anyone else,
@@ -330,6 +337,8 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
               debugPrint('set_host_agora_uid failed: $e');
             });
           },
+          // which room this phone is in now: the live's own, or a PK battle's (the switcher must know, as it does from Agora's onJoinChannelSuccess)
+          onJoinedRoom: (room) => _pkSwitcher?.markJoined(room),
           onVolume: _onVolume,
           onUserJoined: (uid) {
             _bindLiveKitSeats();
@@ -342,6 +351,9 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
           // my own camera picture appeared or changed
           onVideoChanged: () {
             if (mounted) setState(() {});
+          },
+          onMyLink: (q) {
+            if (mounted) _link.mine(q);
           },
           onReconnecting: (r) {
             if (mounted) setState(() => _reconnecting = r);
@@ -360,6 +372,8 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
         return;
       }
       setState(() => _lk = session);
+      // the first connect reported its room before this screen held the session, so a battle that was already on could not switch yet: say it again now
+      _pkSwitcher?.markJoined(session.currentRoom);
     } catch (e) {
       if (mounted) setState(() => _error = friendlyError(e));
     }
@@ -389,6 +403,9 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
           },
           onError: (err, msg) {
             if (mounted) setState(() => _error = agoraErrorMessage(err, msg));
+          },
+          onNetworkQuality: (connection, remoteUid, txQuality, rxQuality) {
+            if (mounted && remoteUid == 0) _link.mine(linkOfAgora(txQuality, rxQuality));
           },
           onConnectionStateChanged: (connection, state, reason) {
             CrashReporting.log('connection: $state / $reason');
@@ -693,6 +710,10 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
             final seat = payload.newRecord['seat_number'] as int;
             final occupantId = payload.newRecord['occupant_id'] as String;
             _speaking.bindSeat(seat, payload.newRecord['agora_uid'] as int?);
+            // the host moved to another seat (claim_seat deletes the old row and inserts a new one that starts unmuted): if the microphone is muted, the new row must say so too,
+            // or everybody's seat grid shows the host as live while the phone says muted (owner, 2026-11-18)
+            final hostSeatMuted = widget.audioOnly && seatNeedsMuteSync(occupantIsMe: occupantId == widget.stream.host.id, iAmMuted: _micMuted);
+            if (hostSeatMuted) unawaited(_carryMuteToSeat(seat));
             final gen = _bumpSeat(seat);
             _goneSeats.remove(seat);
             final profileRow = await ProfileCache.instance.get(occupantId);
@@ -700,7 +721,7 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
             if (!mounted || profileRow == null || _seatGen[seat] != gen) return;
             setState(() {
               _seatOccupants[seat] = AppUser.fromRow(profileRow);
-              _mutedSeats.remove(seat);
+              if (!hostSeatMuted) _mutedSeats.remove(seat);
             });
           },
         )
@@ -760,6 +781,8 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
           },
         )
         .subscribe((status, [error]) {
+          // the live data link (seats): a drop that lasts is told to the host as an internet problem (RoomLink)
+          if (mounted) _link.server(up: status == RealtimeSubscribeStatus.subscribed);
           // a (re)connected channel replays nothing it missed — read the seats again
           if (status == RealtimeSubscribeStatus.subscribed) {
             unawaited(_reconcileSeats());
@@ -907,6 +930,7 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
 
   late final _effects = RoomEffectController(levelImageFor: LevelBannerImages.instance.charmImage, prewarmNotices: true, noticeFeed: NoticeFeed.instance.stream);
   final _emotes = EmoteController();
+  final _link = RoomLink(); // what the host is told about the internet (weak connection, no internet)
   final _room = RoomChatState();
   String? _skinUrl;
 
@@ -932,18 +956,16 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
     // someone the user blocked: no chat line
     if (BlocksController.instance.isBlocked(senderId)) return;
     // an emote from someone with a picture circle on this screen (a seat; in a video live also the host's own
-    // name pill) plays over it instead of being a chat line
-    if (_emotes.handleRow(
+    // name pill) plays over it, and ALSO stays a chat line ("Name 😀", like a gift)
+    _emotes.handleRow(
       row,
       hasCircle: (id) => (!widget.audioOnly && id == widget.stream.host.id) || _seatOccupants.values.any((u) => u.id == id),
-    )) {
-      return;
-    }
+    );
     setState(() {
       _chat.add(
         LiveChatLine(
           sender,
-          row['body'] as String,
+          chatTextOf(row['body'] as String),
           gift: row['kind'] == 'gift',
           system: row['kind'] == 'system',
           pinned: row['pinned'] as bool? ?? false,
@@ -971,14 +993,16 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
       }
       return;
     }
-    _input.text = picked.emoji ?? '';
-    await _sendChat();
+    final emoji = picked.emoji;
+    if (emoji == null || emoji.trim().isEmpty) return;
+    await _sendChat(reaction: emoji);
   }
 
-  Future<void> _sendChat() async {
-    final text = _input.text.trim();
-    if (text.isEmpty) return;
-    _input.clear();
+  /// Sends the composer's text; [reaction] (an emoji picked in the emoji sheet) is sent as a marked chat row instead and leaves what the host was typing alone.
+  Future<void> _sendChat({String? reaction}) async {
+    final text = reaction != null ? reactionBody(reaction) : _input.text.trim();
+    if (text.trim().isEmpty) return;
+    if (reaction == null) _input.clear();
     final me = supabase.auth.currentUser;
     try {
       await supabase.from('live_chat_messages').insert({
@@ -992,9 +1016,15 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
       // or it would show twice.
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(friendlyError(e))));
+      // a message the internet did not let through is given back to the host (their box was cleared when they tapped send) and can be tapped again
+      VoidCallback? retry;
+      if (reaction != null) {
+        retry = () => _sendChat(reaction: reaction);
+      } else if (isNetworkError(e) && _input.text.isEmpty) {
+        _input.text = text;
+        retry = _sendChat;
+      }
+      showSendFailure(context, e, onRetry: retry);
     }
   }
 
@@ -1016,6 +1046,7 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
     _mod.dispose();
     _effects.dispose();
     _emotes.dispose();
+    _link.dispose();
     _chatChannel?.unsubscribe();
     _viewerChannel?.unsubscribe();
     _seatSyncTimer?.cancel();
@@ -1111,23 +1142,35 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
     final enabled = widget.audioOnly ? FeatureFlags.pkLayerEnabled : FeatureFlags.pkVideoEnabled;
     if (!enabled || !isRealId(widget.stream.id)) return;
     final api = PkBattlesRepository();
-    _pkSwitcher = PkChannelSwitcher(
-      engine: () => _engine,
-      ownChannel: widget.stream.id,
-      broadcaster: (_) => true,
-      publishCamera: widget.audioOnly ? null : (_) => true, // a video host keeps its camera on in the battle channel
-      onError: (e) {
-        if (mounted) _snack(friendlyError(e));
-      },
-    );
+    void failed(Object e) {
+      if (mounted) _snack(friendlyError(e));
+    }
+    _pkSwitcher = _onLiveKit
+        // MS cloud: the same move, between rooms (the battle's `pk-{id}` and this live's own)
+        ? PkChannelSwitcher.room(
+            ready: () => _lk?.connected ?? false,
+            switchTo: (room, {required asBroadcaster, required publishCamera}) =>
+                _lk!.switchRoom(room, asBroadcaster: asBroadcaster, publishCamera: publishCamera),
+            ownChannel: widget.stream.id,
+            broadcaster: (_) => true,
+            publishCamera: widget.audioOnly ? null : (_) => true,
+            onError: failed,
+          )
+        : PkChannelSwitcher(
+            engine: () => _engine,
+            ownChannel: widget.stream.id,
+            broadcaster: (_) => true,
+            publishCamera: widget.audioOnly ? null : (_) => true, // a video host keeps its camera on in the battle channel
+            onError: failed,
+          );
     final pk = _pk = PkBattleController(
       api: api,
       streamId: widget.stream.id,
       myHostId: widget.stream.host.id,
       onChannel: (channel) {
         unawaited(_pkSwitcher!.sync(channel));
-        if (!widget.audioOnly) {
-          // video PK: send the small second stream for the battle (viewers take that one for both halves)
+        if (!widget.audioOnly && !_onLiveKit) {
+          // video PK on Agora: send the small second stream for the battle (viewers take that one for both halves; MS cloud adapts by itself)
           final e = _engine;
           if (e != null) unawaited(AgoraService.instance.setBattleDualStream(e, on: channel != null));
         }
@@ -1199,6 +1242,31 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
     return lk.video(track, mirror: lk.frontCamera);
   }
 
+  /// Video PK on MS cloud: my camera on the left and the opponent host's picture on the right, both from the shared room. Rebuilt whenever the battle changes
+  /// (the opponent's profile arrives after the battle starts) and, through [onVideoChanged], whenever a picture appears or goes.
+  Widget _liveKitPkStage(LiveKitSession lk) {
+    final pk = _pk!;
+    return ListenableBuilder(
+      listenable: pk,
+      builder: (context, _) {
+        final theirId = pk.opponent?.id;
+        final mine = lk.videoOf(widget.stream.host.id);
+        final theirs = theirId == null ? null : lk.videoOf(theirId);
+        return PkVideoBackdrop(
+          child: Padding(
+            padding: pkVideoStagePadding(context),
+            child: PkVideoStage(
+              controller: pk,
+              me: widget.stream.host,
+              left: mine == null ? const PkVideoWaiting() : lk.video(mine, mirror: lk.frontCamera),
+              right: theirs == null ? const PkVideoWaiting() : lk.video(theirs),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   Widget _pkVideoStage() {
     final engine = _engine!;
     final pk = _pk!;
@@ -1232,10 +1300,6 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
 
   /// Invite PK (tab 0) / Random PK (tab 1) in the Tools sheet.
   void _pkFromHere(int tab) {
-    if (_onLiveKit) {
-      _snack('PK battles are not available in this live yet');
-      return;
-    }
     final pk = _pk;
     if (pk != null && pk.inBattle) {
       _snack('A PK battle is already on'); // one battle at a time: a second invite would only be refused
@@ -1247,6 +1311,16 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
       _snack('Video PK is coming soon');
     } else {
       _snack('Start a PK from Go Live: choose the PK tab'); // the old PK screens are the fallback (pk_layer off)
+    }
+  }
+
+  /// The host's new seat row starts unmuted; the microphone is muted, so the row is told (the phone itself stays muted through the move).
+  Future<void> _carryMuteToSeat(int seat) async {
+    if (mounted) setState(() => _mutedSeats.add(seat));
+    try {
+      await supabase.rpc('set_seat_mute', params: {'p_stream_id': widget.stream.id, 'p_muted': true});
+    } catch (e) {
+      debugPrint('carry mute to seat $seat failed: $e');
     }
   }
 
@@ -1303,7 +1377,26 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
     } catch (_) {}
   }
 
+  /// Tells the host once that the filter did not start (a slider moves many times; one notice is enough).
+  bool _beautyWarned = false;
+
   Future<void> _applyBeauty() async {
+    if (_onLiveKit) {
+      // MS cloud has no filter of its own: the phone's GPU filter (lib/services/beauty_filter.dart) smooths the camera before it is sent
+      final ok = await _lk?.setBeauty(BeautyParams(
+            enabled: _beautyOn,
+            smooth: _beautySmooth,
+            whiten: _beautyWhiten,
+            redness: _beautyRedness,
+            sharpness: _beautySharpness,
+          )) ??
+          false;
+      if (!ok && _beautyOn && mounted && !_beautyWarned) {
+        _beautyWarned = true;
+        _snack('The beauty filter could not start on this phone');
+      }
+      return;
+    }
     final engine = _engine;
     if (engine == null) return;
     await AgoraService.instance.setBeautyEffect(
@@ -1320,7 +1413,8 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
   }
 
   Future<void> _openBeautyPanel() async {
-    if (_onLiveKit) {
+    // MS cloud lives have the phone's own filter on Android; an iPhone's MS cloud live does not have one yet
+    if (_onLiveKit && !(_lk?.beautySupported ?? false)) {
       _snack('The beauty filter is not available in this live yet');
       return;
     }
@@ -1437,7 +1531,7 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
         AppColors.primaryBright,
         () => AppNav.games(context),
       ),
-      ToolSpec(
+      if (FeatureFlags.walletEntriesVisible) ToolSpec(
         Icons.savings_rounded,
         'Coin Bag',
         AppColors.gold,
@@ -1457,7 +1551,7 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
           AppColors.magenta,
           () => _soon('Voice effects'),
         ),
-      ToolSpec(
+      if (!FeatureFlags.iosCoreOnly) ToolSpec(
         Icons.wallpaper_rounded,
         'Room skin',
         const Color(0xFF2DD4BF),
@@ -1475,7 +1569,7 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
         AppColors.diamond,
         _shareStream,
       ),
-      ToolSpec(Icons.inbox_rounded, 'Inbox', const Color(0xFF818CF8), () {
+      if (FeatureFlags.directMessagesVisible) ToolSpec(Icons.inbox_rounded, 'Inbox', const Color(0xFF818CF8), () {
         AppNav.open(context, const MessagesScreen());
       }),
       ToolSpec(
@@ -1491,6 +1585,8 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
         _toggleSpeaker();
         _snack(_speakerOn ? 'Speaker on' : 'Speaker off');
       }),
+      // audio and video lives: mutes the sound of gift effects on THIS phone (a microphone near the speaker would send it back into the live)
+      roomEffectToolSpec(context, say: _snack),
       ToolSpec(
         Icons.assignment_rounded,
         'Notice',
@@ -1697,7 +1793,17 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
   /// Songs from the phone, played into the live (see LocalMusicController).
   void _openMusic() {
     if (_onLiveKit) {
-      _snack('Playing music is not available in this live yet');
+      // MS cloud: the phone's own mixer adds the song to the microphone (Android only; an iPhone's MS cloud live has none yet)
+      final music = _music;
+      if (music == null) {
+        final mixer = LiveKitMusicEngine();
+        if (!mixer.supported || _lk == null) {
+          _snack(_lk == null ? 'Still connecting — try again in a moment' : 'Playing music is not available in this live yet');
+          return;
+        }
+        _music = LocalMusicController(mixer);
+      }
+      showMusicSheet(context, _music!);
       return;
     }
     final engine = _engine;
@@ -1779,7 +1885,7 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
 
   Future<void> _changeSeatCount(int delta) async {
     final previous = _seatCount;
-    final next = nextSeatCount(previous, more: delta > 0);
+    final next = nextSeatCount(previous, more: delta > 0, max: maxAudioSeatsFor(cpSeats: _cpSeats));
     if (next == previous) return;
     setState(() => _seatCount = next);
     try {
@@ -1803,9 +1909,14 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
     if (_cpBusy) return;
     final next = !_cpSeats;
     final host = widget.stream.host;
+    // owner, 2026-11-20: a room with CP seats has 10 seats in all, so a bigger one is lowered to 8 ordinary seats (anyone on a seat that goes is taken off it, as with Remove 4)
+    final countBefore = _seatCount;
+    final cap = seatCountWithCpOn(countBefore);
+    final lower = next && cap != countBefore;
     setState(() {
       _cpBusy = true;
       _cpSeats = next;
+      if (lower) _seatCount = cap;
       _seatOccupants.removeWhere((seat, user) => user.id == host.id || (!next && isCpSeat(seat)));
       _mutedSeats.removeAll(kCpSeats);
       if (next) {
@@ -1817,10 +1928,25 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
     });
     try {
       await supabase.rpc('set_cp_seats', params: {'p_stream_id': widget.stream.id, 'p_on': next});
+      if (lower) {
+        try {
+          // CP seats are on now, so the version that leaves seats 24 and 25 alone
+          await supabase.rpc(setSeatCountRpc(cpSeats: true), params: {'p_stream_id': widget.stream.id, 'p_count': cap});
+        } catch (e) {
+          // the CP seats are on and the count did not change: show the seats that really exist (Remove 4 still works)
+          if (mounted) {
+            setState(() => _seatCount = countBefore);
+            _snack(friendlyError(e));
+          }
+        }
+      }
       await supabase.rpc('heartbeat_seat', params: {'p_stream_id': widget.stream.id});
     } catch (e) {
       if (mounted) {
-        setState(() => _cpSeats = !next);
+        setState(() {
+          _cpSeats = !next;
+          if (lower) _seatCount = countBefore;
+        });
         _snack(friendlyError(e));
       }
     } finally {
@@ -2239,10 +2365,12 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
                         ),
                       ),
                 showSeats: !fighting,
-                onAddSeat: _seatCount >= kMaxAudioSeats ? null : () => _changeSeatCount(kSeatStep),
+                onAddSeat: _seatCount >= maxAudioSeatsFor(cpSeats: _cpSeats) ? null : () => _changeSeatCount(kSeatStep),
                 onRemoveSeat: _seatCount <= kMinAudioSeats ? null : () => _changeSeatCount(-kSeatStep),
               ),
             )
+          else if (_lk != null && _pkStage && _pk != null)
+            _liveKitPkStage(_lk!)
           else if (_lk != null)
             _liveKitPreview(_lk!)
           else if (_engine != null && _pkStage)
@@ -2300,7 +2428,7 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        ConnectionBanner(reconnecting: _reconnecting, failure: _connectionFailure),
+                        ListenableBuilder(listenable: _link, builder: (context, _) => ConnectionBanner(reconnecting: _reconnecting, failure: _connectionFailure, notice: _link.notice)),
                         Row(
                           children: [
                             _hostChip(),
@@ -2396,33 +2524,12 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
                       ),
                     ),
 
-                  // ── bottom stack: warning + chat + right rail + bar
-                  Positioned(
-                    left: 0,
-                    right: 0,
-                    bottom: 0,
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.end,
-                          children: [
-                            Expanded(
-                              // while the host types, only the input box stays over the picture
-                              child: KeyboardHide(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [if (_chat.isNotEmpty) KeyboardLift(child: _chatList())],
-                                ),
-                              ),
-                            ),
-                            KeyboardHide(child: _rightRail()),
-                          ],
-                        ),
-                        const SizedBox(height: 14),
-                        KeyboardLift(child: _bottomBar()),
-                      ],
-                    ),
+                  // ── bottom stack: warning + chat + right rail + bar. It fills the screen's height (see KeyboardLiftedBottom): a short box pinned to the bottom left the
+                  // lifted input bar outside it, and the Send button took no tap while the keyboard was up
+                  KeyboardLiftedBottom(
+                    chat: _chat.isNotEmpty ? KeyboardLift(child: _chatList()) : const SizedBox.shrink(),
+                    rail: _rightRail(),
+                    bar: KeyboardLift(child: _bottomBar()),
                   ),
                   // a video live's guest seats, one above the other down the right-hand edge (out of the host's
                   // face); they step aside while the host types, and while a video PK battle is on
@@ -2585,16 +2692,14 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
 
   Widget _chatList() {
     return Container(
+      constraints: const BoxConstraints(maxHeight: 190),
       padding: const EdgeInsets.only(left: 14, right: 8),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
           if (_room.notice != null) PinnedNoticeBanner(_room.notice!),
           Flexible(
-            // three chat lines show at a time (owner, 2026-11-07); older ones are a scroll away
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: kLiveChatVisibleHeight),
-              child: ListView.builder(
+            child: ListView.builder(
               reverse: true,
               shrinkWrap: true,
               padding: EdgeInsets.zero,
@@ -2618,7 +2723,6 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
                   ),
                 );
               },
-            ),
             ),
           ),
         ],

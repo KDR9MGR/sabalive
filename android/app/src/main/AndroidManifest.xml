@@ -89,6 +89,13 @@
                 <data android:scheme="sabalive" />
             </intent-filter>
         </activity>
+        <!-- Impeller (Flutter's newer renderer) is OFF on Android (owner, 2026-11-16, gift crashes on cheap phones). Play Console's crash list is full of
+             crashes INSIDE the phone's graphics driver (libGLES_mali.so, libGLESv2_mtk.so, libIMGegl.so, libflutter.so impeller::Tex...): Impeller falls back to
+             OpenGL on those chips and that path is the fragile one. Without this line Flutter 3.41 turns Impeller on by itself. The older Skia renderer is what
+             these phones ran before. Test: test/video_effect_guard_test.dart ('Android renderer'). -->
+        <meta-data
+            android:name="io.flutter.embedding.android.EnableImpeller"
+            android:value="false" />
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

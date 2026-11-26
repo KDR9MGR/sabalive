@@ -1,3 +1,4 @@
+import '../../../core/media/device_performance.dart';
 import 'package:flutter/material.dart' hide Text;
 import 'package:flutter_svga/flutter_svga.dart';
 
@@ -66,7 +67,7 @@ class GoldenSeat extends StatelessWidget {
         svgaLoader: (_) => GoldenSeatArt.movie(),
         fit: BoxFit.contain,
         loop: true,
-        animate: !MediaQuery.disableAnimationsOf(context),
+        animate: !MediaQuery.disableAnimationsOf(context) && DevicePerformance.instance.loopingDecorations,
         fallback: fallback == null ? null : Center(child: fallback),
       ),
     );

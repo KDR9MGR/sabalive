@@ -921,7 +921,7 @@ class _WatchPkBattleScreenState extends State<WatchPkBattleScreen>
           AppColors.primaryBright,
           () => AppNav.games(context),
         ),
-        ToolSpec(
+        if (FeatureFlags.walletEntriesVisible) ToolSpec(
           Icons.savings_rounded,
           'Coin Bag',
           AppColors.gold,
@@ -933,7 +933,7 @@ class _WatchPkBattleScreenState extends State<WatchPkBattleScreen>
           const Color(0xFF818CF8),
           () => AppNav.notifications(context),
         ),
-        ToolSpec(Icons.inbox_rounded, 'Inbox', const Color(0xFF34D399), () {
+        if (FeatureFlags.directMessagesVisible) ToolSpec(Icons.inbox_rounded, 'Inbox', const Color(0xFF34D399), () {
           AppNav.open(context, const MessagesScreen());
         }),
         ToolSpec(

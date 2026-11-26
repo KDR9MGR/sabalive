@@ -38,26 +38,57 @@ void main() {
 
   group('EmoteController', () {
     Map<String, dynamic> text(String sender, String body) => {'sender_id': sender, 'kind': 'text', 'body': body};
+    // what the app's own emoji sheet sends (marked: see kReactionMark)
+    Map<String, dynamic> picked(String sender, String emoji) => text(sender, reactionBody(emoji));
 
-    test('an emoji from someone with a circle plays on it, and the chat line is skipped', () {
+    test('an emoji PICKED in the emoji sheet, from someone with a circle, plays on it (the screen still adds its "Name 🔥" chat line since 2026-11-20: the answer only says it played)', () {
       final c = EmoteController();
-      final handled = c.handleRow(text('a', '🔥'), hasCircle: (id) => id == 'a');
+      final handled = c.handleRow(picked('a', '🔥'), hasCircle: (id) => id == 'a');
       expect(handled, isTrue);
       expect(c.of('a')?.emoji, '🔥');
       expect(c.of('b'), isNull);
       c.dispose();
     });
 
-    test('someone without a circle on screen keeps the chat line', () {
+    test('an emoji TYPED on the keyboard is a chat message only, even from someone on a seat (owner, 2026-11-16)', () {
       final c = EmoteController();
-      expect(c.handleRow(text('v', '🔥'), hasCircle: (_) => false), isFalse);
+      for (final typed in ['🔥', '😂', '👍🏽', '😍😍', '❤️']) {
+        expect(c.handleRow(text('a', typed), hasCircle: (_) => true), isFalse, reason: typed);
+        expect(c.of('a'), isNull, reason: typed);
+      }
+      c.dispose();
+    });
+
+    test('someone without a circle on screen keeps the chat line, also for a picked emoji (the chat is the only place it can show)', () {
+      final c = EmoteController();
+      expect(c.handleRow(picked('v', '🔥'), hasCircle: (_) => false), isFalse);
       expect(c.of('v'), isNull);
+      c.dispose();
+    });
+
+    test('the mark is invisible, is removed from a chat line, and an older app still reads a picked emoji as a reaction', () {
+      final body = reactionBody(' 🔥 ');
+      expect(isReactionBody(body), isTrue);
+      expect(isReactionBody('🔥'), isFalse);
+      expect(chatTextOf(body), '🔥');
+      expect(chatTextOf('hello'), 'hello');
+      expect(chatTextOf('🔥'), '🔥');
+      // the OLD rule (emoteTextOf alone) still accepts it: nothing changes on a phone that has not updated
+      expect(emoteTextOf(body), '🔥');
+      expect(body.trim(), '🔥', reason: 'plain white space to trim()');
+    });
+
+    test('a mark in front of words is still a chat message', () {
+      final c = EmoteController();
+      expect(c.handleRow(text('a', '${kReactionMark}hello'), hasCircle: (_) => true), isFalse);
+      expect(c.handleRow(text('a', '$kReactionMark😂😂😂😂'), hasCircle: (_) => true), isFalse, reason: 'a long run is chatter even when marked');
       c.dispose();
     });
 
     test('a normal message is not an emote', () {
       final c = EmoteController();
       expect(c.handleRow(text('a', 'hello there'), hasCircle: (_) => true), isFalse);
+      expect(c.handleRow(text('a', '${kReactionMark}hello there'), hasCircle: (_) => true), isFalse);
       expect(c.of('a'), isNull);
       c.dispose();
     });
@@ -73,9 +104,9 @@ void main() {
 
     test('gifts, joins and rows without a sender are ignored', () {
       final c = EmoteController();
-      expect(c.handleRow({'sender_id': 'a', 'kind': 'gift', 'body': '🔥'}, hasCircle: (_) => true), isFalse);
-      expect(c.handleRow({'sender_id': 'a', 'kind': 'system', 'body': '🔥'}, hasCircle: (_) => true), isFalse);
-      expect(c.handleRow({'kind': 'text', 'body': '🔥'}, hasCircle: (_) => true), isFalse);
+      expect(c.handleRow({'sender_id': 'a', 'kind': 'gift', 'body': reactionBody('🔥')}, hasCircle: (_) => true), isFalse);
+      expect(c.handleRow({'sender_id': 'a', 'kind': 'system', 'body': reactionBody('🔥')}, hasCircle: (_) => true), isFalse);
+      expect(c.handleRow({'kind': 'text', 'body': reactionBody('🔥')}, hasCircle: (_) => true), isFalse);
       expect(c.handleRow({'sender_id': 'a', 'kind': 'sticker'}, hasCircle: (_) => true), isFalse);
       c.dispose();
     });
@@ -125,6 +156,8 @@ void main() {
       await t.pump();
       expect(find.byType(EmoteOverlay), findsOneWidget);
       expect(find.text('🔥'), findsOneWidget);
+      // drawn on its own: no dark disc behind it (owner, 2026-11-20: "fix the black area showing")
+      expect(find.descendant(of: find.byType(EmoteOverlay), matching: find.byType(DecoratedBox)), findsNothing);
       // centred on the avatar and bigger than it, so it reads
       final avatar = t.getRect(find.byKey(const ValueKey('avatar')));
       final overlay = t.getRect(find.byType(EmoteOverlay));

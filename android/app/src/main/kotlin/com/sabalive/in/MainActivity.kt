@@ -7,12 +7,21 @@ import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import com.sabalive.`in`.beauty.BeautyChannel
+import com.sabalive.`in`.music.MusicChannel
 import java.security.MessageDigest
 import java.util.UUID
 
 class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // The beauty filter for lives on MS cloud (video lives); see lib/services/beauty_filter.dart. Nothing runs until the host switches Beauty on.
+        BeautyChannel(flutterEngine.dartExecutor.binaryMessenger)
+        // Playing a song from the phone into a live on MS cloud; see lib/services/livekit_music_engine.dart. Nothing runs until the host starts a song.
+        MusicChannel(flutterEngine.dartExecutor.binaryMessenger)
+        // What kind of phone this is (RAM, chip), for light mode on budget phones; see lib/core/media/device_performance.dart. Read-only.
+        DeviceFactsChannel(flutterEngine.dartExecutor.binaryMessenger, applicationContext)
+
         // Screenshot / screen-recording protection: FLAG_SECURE makes the system show a black picture instead of this
         // window to screenshots, screen recorders, casting and the recent-apps thumbnail. The Dart side decides when
         // (a switch in the admin panel); see lib/services/screen_protection.dart.

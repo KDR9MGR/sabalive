@@ -4,6 +4,8 @@ import 'package:agora_rtc_engine/agora_rtc_engine.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 
+import 'livekit_music_engine.dart';
+
 /// One song picked from the phone.
 class MusicTrack {
   MusicTrack(this.name, this.path);
@@ -50,6 +52,13 @@ class LocalMusicController extends ChangeNotifier {
   bool onlyMe = false;
   String? error;
   bool _disposed = false;
+
+  /// Does the host hear the song on this phone while the room hears it? Agora plays it here too; the MS cloud mixer adds it to the microphone only (a speaker would be picked
+  /// up again by the microphone), so there the host hears it only with "Only I can hear it".
+  bool get hostHearsOwnMusic => engine is! LiveKitMusicEngine;
+
+  /// A line of facts the MS cloud mixer reported about the sound on this phone (empty on Agora): shown small in the music sheet while the mixer is new.
+  String get diagnostic => engine is LiveKitMusicEngine ? (engine as LiveKitMusicEngine).diagnostic : '';
 
   int get index => _index;
   bool get playing => _playing;
@@ -113,7 +122,7 @@ class LocalMusicController extends ChangeNotifier {
       _watchdog = Timer(const Duration(seconds: 6), () {
         if (_disposed || !_starting) return;
         _starting = false;
-        error = 'The song did not start. Check the file and your media volume.';
+        error = 'The song did not start. Check the file, your media volume and that your microphone is on.';
         _notify();
       });
     } catch (e) {

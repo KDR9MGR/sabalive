@@ -3,6 +3,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sabalive/services/pk_channel_switcher.dart';
 
 void main() {
+  for (final useRoom in [false, true]) {
+    group(useRoom ? 'MS cloud rooms' : 'Agora channels', () => _scenarios(useRoom));
+  }
+}
+
+void _scenarios(bool useRoom) {
   late List<String> switches;
   late List<bool> roles;
   Object? failWith;
@@ -12,24 +18,41 @@ void main() {
   PkChannelSwitcher make({
     bool Function(bool)? broadcaster,
     bool Function(bool)? publishCamera,
-    RtcEngine? Function()? engine,
+    bool ready = true,
     void Function(Object)? onError,
     bool joined = true,
   }) {
-    final s = PkChannelSwitcher(
-    engine: engine ?? () => _FakeEngine(),
-    ownChannel: 'room-1',
-    broadcaster: broadcaster ?? (_) => true,
-    publishCamera: publishCamera,
-    onError: onError,
-    switcher: (e, {required newChannelName, required asBroadcaster, required publishCamera}) async {
-      if (failWith != null) throw failWith!;
-      switches.add(newChannelName);
-      roles.add(asBroadcaster);
-      cameras.add(publishCamera);
-    },
-    );
-    // a screen calls markJoined from onJoinChannelSuccess; the helper has done that already unless a test says otherwise
+    final PkChannelSwitcher s;
+    if (useRoom) {
+      s = PkChannelSwitcher.room(
+        ready: () => ready,
+        ownChannel: 'room-1',
+        broadcaster: broadcaster ?? (_) => true,
+        publishCamera: publishCamera,
+        onError: onError,
+        switchTo: (room, {required asBroadcaster, required publishCamera}) async {
+          if (failWith != null) throw failWith!;
+          switches.add(room);
+          roles.add(asBroadcaster);
+          cameras.add(publishCamera);
+        },
+      );
+    } else {
+      s = PkChannelSwitcher(
+        engine: ready ? () => _FakeEngine() : () => null,
+        ownChannel: 'room-1',
+        broadcaster: broadcaster ?? (_) => true,
+        publishCamera: publishCamera,
+        onError: onError,
+        switcher: (e, {required newChannelName, required asBroadcaster, required publishCamera}) async {
+          if (failWith != null) throw failWith!;
+          switches.add(newChannelName);
+          roles.add(asBroadcaster);
+          cameras.add(publishCamera);
+        },
+      );
+    }
+    // a screen calls markJoined from onJoinChannelSuccess (Agora) or onJoinedRoom (MS cloud); the helper has done that already unless a test says otherwise
     if (joined) s.markJoined('room-1');
     return s;
   }
@@ -90,7 +113,7 @@ void main() {
   });
 
   test('before the engine has joined nothing happens, and a battle that is over before the switch ran costs no switch at all', () async {
-    final s = make(engine: () => null);
+    final s = make(ready: false);
     await s.sync('pk-b1');
     expect(switches, isEmpty);
 

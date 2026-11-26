@@ -1,9 +1,49 @@
+import 'dart:async' show TimeoutException;
+import 'dart:io' show HandshakeException, SocketException;
+
 import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sabalive/core/utils/errors.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 void main() {
+  group('a bad internet reads as the internet (owner, 2026-11-16)', () {
+    test('the failures of a phone that cannot reach the server are network errors', () {
+      for (final e in <Object>[
+        const SocketException('Failed host lookup: sfehzhtqtpuobnrvzvzp.supabase.co'),
+        TimeoutException('request took too long'),
+        const HandshakeException('Connection terminated during handshake'),
+        Exception('ClientException with SocketException: Connection reset by peer'),
+        Exception('Connection closed before full header was received'),
+        Exception('Network is unreachable'),
+        PlatformException(code: 'network_error'),
+        AuthRetryableFetchException(message: 'no route to host'),
+      ]) {
+        expect(isNetworkError(e), isTrue, reason: '$e');
+        expect(friendlyError(e), kNetworkErrorMessage, reason: '$e');
+      }
+    });
+
+    test('the raw technical text never reaches a person', () {
+      final text = friendlyError(Exception('ClientException with SocketException: Failed host lookup: x.supabase.co (OS Error: nodename nor servname provided)'));
+      expect(text, isNot(contains('Socket')));
+      expect(text, isNot(contains('supabase')));
+    });
+
+    test('an answer FROM the server is never a network error, whatever its words', () {
+      expect(isNetworkError(const PostgrestException(message: 'remaining connection slots are reserved: connection refused', code: '53300')), isFalse);
+      expect(isNetworkError(const FunctionException(status: 500, details: 'connection reset in the upstream')), isFalse);
+      expect(isNetworkError(const AuthException('Invalid login credentials')), isFalse);
+      expect(friendlyError(const PostgrestException(message: 'Insufficient coins', code: 'P0001')), 'Insufficient coins');
+    });
+
+    test('ordinary errors are untouched', () {
+      expect(isNetworkError(Exception('Insufficient coins')), isFalse);
+      expect(isNetworkError(Exception('offline')), isFalse);
+      expect(friendlyError(Exception('Something specific')), 'Something specific');
+    });
+  });
+
   group('friendlyError', () {
     test('a database error shows its message', () {
       expect(

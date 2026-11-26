@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart' hide Text;
 import 'package:provider/provider.dart';
 
+import '../config/feature_flags.dart';
 import '../core/utils/errors.dart';
 import '../core/widgets/over_live_route.dart';
 import '../data/messages_repository.dart';
@@ -53,6 +54,11 @@ class AppNav {
   static Future<T?> _push<T>(BuildContext context, Widget page) {
     return Navigator.of(context).push<T>(route<T>(context, page));
   }
+
+  /// The core-only iPhone build (FeatureFlags.iosCoreOnly, docs/IOS_CORE_ONLY.md) has no wallet, store, games, levels, agency, invites ... Their entries are hidden; this is the second lock:
+  /// even an entry that was missed (a notification tap, an old link) opens nothing. Android and a rolled-back build are never closed.
+  static bool get _coreOnlyClosed => !FeatureFlags.nonCoreScreensOpen;
+  static Future<void> _closed() => Future<void>.value();
 
   /// How a page opens: a normal full-screen page, or — while a live is on
   /// screen — a sheet over the room, so the live keeps running behind it
@@ -196,17 +202,18 @@ class AppNav {
   /// Coin selling / reseller tool — open to any signed-in user, no access
   /// code required.
   static Future<void> sellCoins(BuildContext context) =>
-      _push(context, const SellCoinsScreen());
+      _coreOnlyClosed ? _closed() : _push(context, const SellCoinsScreen());
 
   static Future<void> chat(
     BuildContext context,
     AppUser user, {
     required String conversationId,
-  }) => _push(context, ChatScreen(user: user, conversationId: conversationId));
+  }) => !FeatureFlags.directMessagesVisible ? _closed() : _push(context, ChatScreen(user: user, conversationId: conversationId));
 
   /// Opens (creating if needed) the 1:1 conversation with [user], then the
   /// chat screen. Shows a snackbar if the conversation can't be started.
   static Future<void> chatWith(BuildContext context, AppUser user) async {
+    if (!FeatureFlags.directMessagesVisible) return;   // the core-only iPhone has no private chat
     final messenger = ScaffoldMessenger.of(context);
     final navigator = Navigator.of(context);
     try {
@@ -235,7 +242,7 @@ class AppNav {
       _push(context, FollowListScreen(userId: userId, followers: true, fans: true));
 
   static Future<void> kyc(BuildContext context) =>
-      _push(context, const KycScreen());
+      _coreOnlyClosed ? _closed() : _push(context, const KycScreen());
 
   /// Finds [host]'s current live stream and opens the watch screen, routed
   /// by the stream's actual mode (video/audio/pk) — same as [watchLive].
@@ -256,22 +263,22 @@ class AppNav {
       _push(context, const SearchScreen());
 
   static Future<void> games(BuildContext context) =>
-      _push(context, const GamesScreen());
+      _coreOnlyClosed ? _closed() : _push(context, const GamesScreen());
 
   static Future<void> newGroup(BuildContext context) =>
-      _push(context, const NewGroupScreen());
+      !FeatureFlags.directMessagesVisible ? _closed() : _push(context, const NewGroupScreen());
 
   static Future<void> hostDashboard(BuildContext context) =>
-      _push(context, const HostDashboardScreen());
+      _coreOnlyClosed ? _closed() : _push(context, const HostDashboardScreen());
 
   static Future<void> wallet(BuildContext context) =>
-      _push(context, const WalletScreen());
+      _coreOnlyClosed ? _closed() : _push(context, const WalletScreen());
 
   static Future<void> buyCoins(BuildContext context) =>
-      _push(context, const BuyCoinsScreen());
+      _coreOnlyClosed ? _closed() : _push(context, const BuyCoinsScreen());
 
   static Future<void> coinSellers(BuildContext context) =>
-      _push(context, const CoinSellersScreen());
+      _coreOnlyClosed ? _closed() : _push(context, const CoinSellersScreen());
 
   static Future<void> notifications(BuildContext context) =>
       _push(context, const NotificationsScreen());
@@ -289,33 +296,33 @@ class AppNav {
       _push(context, const SupportChatScreen());
 
   static Future<void> applyAgency(BuildContext context) =>
-      _push(context, const ApplyAgencyScreen());
+      _coreOnlyClosed ? _closed() : _push(context, const ApplyAgencyScreen());
 
   static Future<void> profileVisitors(BuildContext context) =>
-      _push(context, const ProfileVisitorsScreen());
+      _coreOnlyClosed ? _closed() : _push(context, const ProfileVisitorsScreen());
 
   static Future<void> referrals(BuildContext context) =>
-      _push(context, const ReferralsScreen());
+      _coreOnlyClosed ? _closed() : _push(context, const ReferralsScreen());
 
   static Future<void> myLevel(BuildContext context) =>
-      _push(context, const MyLevelScreen());
+      _coreOnlyClosed ? _closed() : _push(context, const MyLevelScreen());
 
   static Future<void> badges(BuildContext context, String profileId) =>
-      _push(context, BadgesScreen(profileId: profileId));
+      _coreOnlyClosed ? _closed() : _push(context, BadgesScreen(profileId: profileId));
 
   static Future<void> store(BuildContext context, {StoreCategory? category}) =>
-      _push(context, StoreScreen(initialCategory: category));
+      _coreOnlyClosed ? _closed() : _push(context, StoreScreen(initialCategory: category));
 
   /// The VIP list (owner, 2026-11-06): the profile's gold VIP strip opens it.
-  static Future<void> vip(BuildContext context) => _push(context, const VipScreen());
+  static Future<void> vip(BuildContext context) => _coreOnlyClosed ? _closed() : _push(context, const VipScreen());
 
   /// One VIP product with its benefits and Buy button. Completes with true when the person bought it there.
   static Future<bool?> vipProduct(BuildContext context, VipProduct product, {DateTime? endsAt}) =>
-      _push<bool>(context, VipProductScreen(product: product, endsAt: endsAt));
+      _coreOnlyClosed ? Future<bool?>.value(null) : _push<bool>(context, VipProductScreen(product: product, endsAt: endsAt));
 
   static Future<void> frames(BuildContext context) =>
-      _push(context, const FramesScreen());
+      _coreOnlyClosed ? _closed() : _push(context, const FramesScreen());
 
   static Future<void> bag(BuildContext context) =>
-      _push(context, const BagScreen());
+      _coreOnlyClosed ? _closed() : _push(context, const BagScreen());
 }

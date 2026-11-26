@@ -1,8 +1,10 @@
 import 'package:flutter/foundation.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 
 import '../config/supabase_client.dart';
 import '../core/utils/ids.dart';
 import '../features/vip/vip_kinds.dart';
+import 'vip_perks.dart';
 
 /// One thing a VIP product includes (`vip_product_benefits`, sabalive migration 20261106120000): a kind, an optional title and picture from the panel, and, for some kinds, a
 /// link to a Store item that the buyer is given.
@@ -28,7 +30,7 @@ class VipBenefit {
     if (row == null) return null;
     final id = row['id'];
     final kind = row['kind'];
-    if (id is! String || kind is! String || kind.isEmpty) return null;
+    if (id is! String || kind is! String || kind.isEmpty || kVipRemovedKinds.contains(kind)) return null;
     final title = row['title'];
     final image = row['image_url'];
     final link = row['link_item_id'];
@@ -43,6 +45,9 @@ class VipBenefit {
   }
 }
 
+const String kVipTier = 'vip';
+const String kSvipTier = 'svip';
+
 /// A VIP product (`vip_products`): one card in the VIP list and one page of benefits with a price. A product is a bundle: it is bought as one thing.
 @immutable
 class VipProduct {
@@ -54,6 +59,7 @@ class VipProduct {
     this.tagline,
     this.badgeUrl,
     this.sortOrder = 0,
+    this.tier = kVipTier,
     this.benefits = const [],
   });
 
@@ -66,7 +72,12 @@ class VipProduct {
   final int priceCoins;
   final int durationDays;
   final int sortOrder;
+
+  /// `vip` or `svip` (owner, 2026-11-16): which tab of the VIP screen shows it. A database without the column (migration 20261116110000) has only VIP products.
+  final String tier;
   final List<VipBenefit> benefits;
+
+  bool get isSvip => tier == kSvipTier;
 
   /// Reads a `vip_products` row with its embedded `vip_product_benefits`. A row without an id, name or a sane price / length gives null, so a bad row never breaks the list.
   static VipProduct? fromRow(Map<String, dynamic>? row) {
@@ -92,6 +103,7 @@ class VipProduct {
       priceCoins: price.toInt(),
       durationDays: days.toInt(),
       sortOrder: row['sort_order'] is int ? row['sort_order'] as int : 0,
+      tier: row['tier'] == kSvipTier ? kSvipTier : kVipTier,
       benefits: benefits,
     );
   }
@@ -111,13 +123,22 @@ class VipBadge {
 class VipRepository {
   /// The active products in the panel's order (then cheapest first), each with its benefits.
   Future<List<VipProduct>> fetchProducts() async {
-    final rows = (await supabase
+    Future<List<Map<String, dynamic>>> read(String columns) async => (await supabase
             .from('vip_products')
-            .select('id, name, tagline, badge_url, price_coins, duration_days, sort_order, vip_product_benefits(id, kind, title, image_url, link_item_id, sort_order)')
+            .select('$columns, vip_product_benefits(id, kind, title, image_url, link_item_id, sort_order)')
             .eq('status', 'active')
             .order('sort_order', ascending: true)
             .order('price_coins', ascending: true) as List)
         .cast<Map<String, dynamic>>();
+    const base = 'id, name, tagline, badge_url, price_coins, duration_days, sort_order';
+    List<Map<String, dynamic>> rows;
+    try {
+      rows = await read('$base, tier');
+    } on PostgrestException catch (e) {
+      // a database without the tier column (migration 20261116110000 not applied yet): every product is a VIP
+      if (!e.message.toLowerCase().contains('tier') && e.code != '42703') rethrow;
+      rows = await read(base);
+    }
     return [
       for (final r in rows) ?VipProduct.fromRow(r),
     ];
@@ -153,6 +174,11 @@ class VipRepository {
   Future<DateTime> purchase(String productId) async {
     final res = await supabase.rpc('purchase_vip_product', params: {'p_product_id': productId});
     final end = res is Map ? DateTime.tryParse('${res['expires_at']}') : null;
+    // what the new VIP DRAWS (bubble, profile card, coloured name, hidden flag) shows up on the buyer's own screens at once, not after the cache's five minutes
+    try {
+      final me = supabase.auth.currentUser?.id;
+      if (me != null) VipPerksCache.instance.invalidate(me);
+    } catch (_) {}
     return (end ?? DateTime.now().add(const Duration(days: 30))).toLocal();
   }
 

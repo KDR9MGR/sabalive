@@ -10,6 +10,7 @@ import 'package:video_player/video_player.dart';
 
 import '../media/disk_cached_image.dart';
 import '../media/effect_file_cache.dart';
+import '../media/video_effect_guard.dart';
 
 enum MediaKind { svga, svg, video, animatedImage, image }
 
@@ -348,9 +349,10 @@ class _VideoMedia extends StatefulWidget {
 }
 
 class _VideoMediaState extends State<_VideoMedia> {
-  /// Video decoders are scarce (a phone has only a handful), so only this many
-  /// still thumbnails are held at once; the rest show their fallback.
-  static const _maxStills = 6;
+  /// Video decoders are scarce (a cheap phone has two to four, and the live's own video takes one), so only this many
+  /// still thumbnails are held at once; the rest show their fallback. It was 6: a gift sheet with several MP4 gifts took every decoder a cheap phone has
+  /// and then released them all together on close (the Play Console `VideoPlayer.dispose` freezes, 2026-11-16).
+  static const _maxStills = 2;
   static int _activeStills = 0;
 
   VideoPlayerController? _c;
@@ -358,6 +360,7 @@ class _VideoMediaState extends State<_VideoMedia> {
   bool _failed = false;
   bool _finished = false;
   bool _holdsStill = false;
+  bool _initFailed = false; // initialize() threw: no player exists on the phone, so its release need not be waited for (VideoPlayerDisposer)
 
   @override
   void initState() {
@@ -366,6 +369,19 @@ class _VideoMediaState extends State<_VideoMedia> {
   }
 
   Future<void> _start() async {
+    // a phone whose last run ended with a video player open plays no MP4 effects on this app build (VideoEffectGuard): the gift's picture / emoji stands in
+    if (!VideoEffectGuard.instance.allowed) {
+      _failed = true;
+      if (!widget.still) {
+        // not straight from initState: the parent must not be told to rebuild while it is building
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          widget.onError?.call();
+          _done();
+        });
+      }
+      return;
+    }
     if (widget.still) {
       if (_activeStills >= _maxStills) {
         setState(() => _failed = true); // fallback shows; not an error
@@ -388,6 +404,7 @@ class _VideoMediaState extends State<_VideoMedia> {
         ? VideoPlayerController.file(stored, videoPlayerOptions: options)
         : VideoPlayerController.networkUrl(Uri.parse(widget.url), videoPlayerOptions: options);
     _c = c;
+    VideoEffectGuard.instance.begin(); // a player now exists; the note is cleared when it has really been released (dispose)
     try {
       await c.initialize();
       if (!mounted) return;
@@ -410,6 +427,7 @@ class _VideoMediaState extends State<_VideoMedia> {
         );
       }
     } catch (_) {
+      _initFailed = !(_c?.value.isInitialized ?? false);
       if (!mounted) return;
       setState(() => _failed = true);
       widget.onError?.call();
@@ -434,8 +452,10 @@ class _VideoMediaState extends State<_VideoMedia> {
   @override
   void dispose() {
     if (_holdsStill) _activeStills--;
-    _c?.removeListener(_watchEnd);
-    _c?.dispose();
+    final c = _c;
+    c?.removeListener(_watchEnd);
+    // one release at a time, after this frame (see VideoPlayerDisposer); the guard's note is cleared only once the decoder is free
+    if (c != null) VideoPlayerDisposer.release(c, done: VideoEffectGuard.instance.end, wait: !_initFailed);
     super.dispose();
   }
 

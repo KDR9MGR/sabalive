@@ -3,7 +3,9 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../config/feature_flags.dart';
 import '../../config/supabase_client.dart';
+import '../../core/media/device_performance.dart';
 import '../../router/app_nav.dart';
 import '../../state/auth_controller.dart';
 import '../../theme/app_colors.dart';
@@ -78,10 +80,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
           _tile(Icons.link_rounded, 'Linked Accounts',
               onTap: () => Navigator.push(context,
                   MaterialPageRoute(builder: (_) => const LinkedAccountsScreen()))),
-          _tile(Icons.verified_user_outlined, 'Identity Verification',
-              onTap: () => AppNav.kyc(context)),
-          _tile(Icons.receipt_long_rounded, 'Wallet & Transactions',
-              onTap: () => AppNav.wallet(context)),
+          // the core-only iPhone build has no wallet and no payouts (FeatureFlags.iosCoreOnly), so no identity check for them either
+          if (FeatureFlags.walletEntriesVisible) ...[
+            _tile(Icons.verified_user_outlined, 'Identity Verification',
+                onTap: () => AppNav.kyc(context)),
+            _tile(Icons.receipt_long_rounded, 'Wallet & Transactions',
+                onTap: () => AppNav.wallet(context)),
+          ],
           _tile(Icons.block_rounded, 'Blocked Users',
               onTap: () => Navigator.push(context,
                   MaterialPageRoute(builder: (_) => const BlockedUsersScreen()))),
@@ -105,6 +110,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ],
             ),
             onTap: _pickLanguage,
+          ),
+          // light mode for phones with less memory: Automatic switches it on by itself where it is needed (lib/core/media/device_performance.dart)
+          ListTile(
+            key: const ValueKey('settings-performance'),
+            leading: Icon(Icons.speed_rounded, color: AppColors.primaryBright, size: 20),
+            title: const Text('Performance', style: TextStyle(fontSize: 13.5)),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(_performanceLabel(DevicePerformance.instance.choice),
+                    style: const TextStyle(color: AppColors.textMuted, fontSize: 12.5)),
+                const Icon(Icons.chevron_right_rounded, color: AppColors.textMuted),
+              ],
+            ),
+            onTap: _pickPerformance,
           ),
           _section('Support'),
           _tile(Icons.support_agent_rounded, 'Chat with Support',
@@ -149,6 +169,51 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (mounted) setState(() {});
   }
 
+  static String _performanceLabel(PerformanceChoice c) => switch (c) {
+        PerformanceChoice.auto => 'Automatic',
+        PerformanceChoice.light => 'Lighter',
+        PerformanceChoice.full => 'Full quality',
+      };
+
+  static String _performanceHint(PerformanceChoice c) => switch (c) {
+        PerformanceChoice.auto => 'Lighter on budget phones',
+        PerformanceChoice.light => 'Simpler gift effects and a smaller camera picture',
+        PerformanceChoice.full => 'Everything at full quality',
+      };
+
+  Future<void> _pickPerformance() async {
+    final perf = DevicePerformance.instance;
+    final picked = await showModalBottomSheet<PerformanceChoice>(
+      context: context,
+      backgroundColor: AppColors.bgElevated,
+      builder: (sheet) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Padding(
+              padding: EdgeInsets.fromLTRB(20, 16, 20, 8),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text('Performance', style: TextStyle(fontFamily: 'Poppins', fontWeight: FontWeight.w700, fontSize: 15)),
+              ),
+            ),
+            for (final c in PerformanceChoice.values)
+              ListTile(
+                key: ValueKey('performance-${c.name}'),
+                title: Text(_performanceLabel(c)),
+                subtitle: Text(_performanceHint(c), style: const TextStyle(fontSize: 11.5, color: AppColors.textMuted)),
+                trailing: c == perf.choice ? Icon(Icons.check_rounded, color: AppColors.primaryBright) : null,
+                onTap: () => Navigator.pop(sheet, c),
+              ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (picked != null) await perf.setChoice(picked);
+    if (mounted) setState(() {});
+  }
+
   void _legal(String slug, String title) {
     Navigator.push(
       context,
@@ -173,7 +238,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         backgroundColor: AppColors.bgElevated,
         title: const Text('Help & Support'),
         content: const Text(
-            'Need a hand? Email support@sabalive.app and '
+            'Need a hand? Email sabalive35@gmail.com and '
             'include your username and what you were doing.'),
         actions: [
           TextButton(

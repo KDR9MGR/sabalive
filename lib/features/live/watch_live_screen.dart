@@ -8,6 +8,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../../config/supabase_client.dart';
 import '../../core/utils/errors.dart';
+import '../../core/utils/send_failure.dart';
 import '../../core/utils/fire_and_forget.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/utils/ids.dart';
@@ -16,7 +17,9 @@ import '../../core/utils/share_sheet.dart';
 import '../../core/utils/viewer_list_sheet.dart';
 import '../../core/widgets/app_avatar.dart';
 import '../../core/widgets/app_thumb.dart';
+import '../../core/network/room_link.dart';
 import '../../core/widgets/connection_banner.dart';
+import '../../services/agora_link.dart';
 import '../../core/widgets/keyboard_lift.dart';
 import '../../core/widgets/pills.dart';
 import '../../config/feature_flags.dart';
@@ -46,6 +49,7 @@ import '../../state/pk_battle_controller.dart';
 import '../../state/session_controller.dart';
 import '../../state/wallet_controller.dart';
 import '../../theme/app_colors.dart';
+import 'seat_move.dart';
 import 'widgets/arrival_lines.dart';
 import 'widgets/live_scrim.dart';
 import 'widgets/entry_catch_up.dart';
@@ -67,6 +71,7 @@ import 'widgets/seat_room.dart';
 import 'widgets/seat_snapshot.dart';
 import 'widgets/seat_speaking.dart';
 import 'widgets/speaking_waves.dart';
+import 'widgets/room_effect_tool.dart';
 import 'widgets/tool_grid.dart';
 import 'widgets/user_actions_sheet.dart';
 import 'widgets/wave_colors.dart';
@@ -109,6 +114,7 @@ class _WatchLiveScreenState extends State<WatchLiveScreen>
   );
   late final _effects = RoomEffectController(levelImageFor: LevelBannerImages.instance.charmImage, prewarmNotices: true, noticeFeed: NoticeFeed.instance.stream);
   final _emotes = EmoteController();
+  final _link = RoomLink(); // what the person is told about the internet (weak connection, no internet)
 
   RtcEngine? _engine;
 
@@ -125,13 +131,23 @@ class _WatchLiveScreenState extends State<WatchLiveScreen>
 
   void _startPk() {
     if (!FeatureFlags.pkVideoEnabled || widget.stream.mode != LiveMode.video) return;
-    _pkSwitcher = PkChannelSwitcher(
-      engine: () => _engine,
-      ownChannel: widget.stream.id,
-      // in a video battle the guests only listen; back in the live's own channel a guest on a seat speaks again
-      broadcaster: (inBattle) => !inBattle && _mySeat != null,
-      stagger: true, // a room of hundreds must not ask for a token in the same second
-    );
+    _pkSwitcher = _onLiveKit
+        // MS cloud: the same move, between rooms (the battle's `pk-{id}` and this live's own)
+        ? PkChannelSwitcher.room(
+            ready: () => _lk?.connected ?? false,
+            switchTo: (room, {required asBroadcaster, required publishCamera}) => _lk!.switchRoom(room, asBroadcaster: asBroadcaster),
+            ownChannel: widget.stream.id,
+            // in a video battle the guests only listen; back in the live's own room a guest on a seat speaks again
+            broadcaster: (inBattle) => !inBattle && _mySeat != null,
+            stagger: true, // a room of hundreds must not ask for a token in the same second
+          )
+        : PkChannelSwitcher(
+            engine: () => _engine,
+            ownChannel: widget.stream.id,
+            // in a video battle the guests only listen; back in the live's own channel a guest on a seat speaks again
+            broadcaster: (inBattle) => !inBattle && _mySeat != null,
+            stagger: true, // a room of hundreds must not ask for a token in the same second
+          );
     final pk = _pk = PkBattleController(
       api: PkBattlesRepository(),
       streamId: widget.stream.id,
@@ -152,7 +168,7 @@ class _WatchLiveScreenState extends State<WatchLiveScreen>
         _opponentUidTimer?.cancel();
         _opponentHostUid = null;
       }
-      if (on) {
+      if (on && !_onLiveKit) {
         unawaited(_readOpponentUid());
         // both halves are small: take the hosts' small streams (what the hosts send for the battle)
         final engine = _engine;
@@ -163,6 +179,34 @@ class _WatchLiveScreenState extends State<WatchLiveScreen>
         }
       }
     });
+  }
+
+  /// Video PK on MS cloud: this live's host on the left and the other host on the right, both from the shared room by their account ids. Rebuilt whenever the battle
+  /// changes (the opponent's profile arrives after the battle starts) and, through [onVideoChanged], whenever a picture appears or goes. Until a host's picture is
+  /// there, its half shows the waiting spinner.
+  Widget _liveKitPkStage(LiveKitSession lk) {
+    final pk = _pk!;
+    return ListenableBuilder(
+      listenable: pk,
+      builder: (context, _) {
+        final theirId = pk.opponent?.id;
+        final mine = lk.videoOf(widget.stream.host.id);
+        final theirs = theirId == null ? null : lk.videoOf(theirId);
+        return PkVideoBackdrop(
+          child: Padding(
+            padding: pkVideoStagePadding(context),
+            child: PkVideoStage(
+              controller: pk,
+              me: widget.stream.host,
+              left: mine == null ? const PkVideoWaiting() : lk.video(mine),
+              right: theirs == null ? const PkVideoWaiting() : lk.video(theirs),
+              // tap the other host's frame: leave this room and go to theirs
+              onTapTheirs: () => unawaited(visitOpponentRoom(context, pk)),
+            ),
+          ),
+        );
+      },
+    );
   }
 
   /// The two hosts' videos in the shared channel: this live's host (its uid comes with the live's row) on the left, the other
@@ -253,6 +297,9 @@ class _WatchLiveScreenState extends State<WatchLiveScreen>
   RealtimeChannel? _seatsChannel;
   RealtimeChannel? _seatStreamChannel;
   bool _seatBusy = false;
+
+  /// True from the moment I tap my own seat to step down until my phone has cleared it: that seat's DELETE is my own doing, not the host removing me (see seat_move.dart).
+  bool _leavingSeat = false;
   int? _mySeat;
 
   /// A seat in my name that was already there when I walked in: a leftover of an earlier visit (the
@@ -306,7 +353,7 @@ class _WatchLiveScreenState extends State<WatchLiveScreen>
       _loadRealChat();
       _logViewerJoin();
       // PK battles move people between Agora channels: an MS cloud live has none yet
-      if (!_onLiveKit) _startPk();
+      _startPk(); // on MS cloud too (PkChannelSwitcher.room)
       _subscribeSeats();
       _stopEndWatch = watchStreamEnd(widget.stream.id, _onHostEnded);
       _mod.addListener(() {
@@ -594,7 +641,7 @@ class _WatchLiveScreenState extends State<WatchLiveScreen>
               _bumpSeat(seat);
             }
             if (mounted && seat != null) {
-              final wasMe = _mySeat == seat;
+              final wasMe = seatDeleteRemovesMe(mySeat: _mySeat, deletedSeat: seat, moving: false, leaving: _leavingSeat);
               setState(() {
                 _seatOccupants.remove(seat);
                 _mutedSeats.remove(seat);
@@ -678,6 +725,7 @@ class _WatchLiveScreenState extends State<WatchLiveScreen>
 
     if (occupant?.id == myId) {
       setState(() => _seatBusy = true);
+      _leavingSeat = true; // my own step-down: the seat's delete that follows is not "the host removed you"
       try {
         await supabase.rpc(
           'release_seat',
@@ -696,6 +744,7 @@ class _WatchLiveScreenState extends State<WatchLiveScreen>
           messenger.showSnackBar(SnackBar(content: Text(friendlyError(e))));
         }
       } finally {
+        _leavingSeat = false;
         if (mounted) setState(() => _seatBusy = false);
       }
       return;
@@ -848,12 +897,20 @@ class _WatchLiveScreenState extends State<WatchLiveScreen>
             _myAgoraUid = uid;
             _syncMySeatUid();
           },
+          // which room this phone is in now (the live's own, or a PK battle's): the switcher must know
+          onJoinedRoom: (room) => _pkSwitcher?.markJoined(room),
           onVolume: _onVolume,
           onUserJoined: _onRemoteJoined,
           onUserOffline: _onRemoteOffline,
           // the host's picture appeared, went away or changed
           onVideoChanged: () {
             if (mounted) setState(() {});
+          },
+          onMyLink: (q) {
+            if (mounted) _link.mine(q);
+          },
+          onHostLink: (q) {
+            if (mounted) _link.host(q);
           },
           onReconnecting: (r) {
             if (mounted) setState(() => _reconnecting = r);
@@ -872,6 +929,8 @@ class _WatchLiveScreenState extends State<WatchLiveScreen>
         return;
       }
       setState(() => _lk = session);
+      // the first connect reported its room before this screen held the session: a battle that was already on could not switch yet, so say it again now
+      _pkSwitcher?.markJoined(session.currentRoom);
       // joined fine, but nothing from the host after a while: say so instead of an endless spinner
       _waitTimer = Timer(const Duration(seconds: 8), () {
         if (mounted && _remoteUid == null) {
@@ -926,6 +985,15 @@ class _WatchLiveScreenState extends State<WatchLiveScreen>
           onUserOffline: (connection, remoteUid, reason) => _onRemoteOffline(remoteUid),
           onError: (err, msg) {
             if (mounted) setState(() => _joinError = agoraErrorMessage(err, msg));
+          },
+          onNetworkQuality: (connection, remoteUid, txQuality, rxQuality) {
+            if (!mounted) return;
+            final q = linkOfAgora(txQuality, rxQuality);
+            if (remoteUid == 0) {
+              _link.mine(q); // this phone
+            } else if (remoteUid == _remoteUid) {
+              _link.host(q); // the host, as the server sees them
+            }
           },
           onConnectionStateChanged: (connection, state, reason) {
             CrashReporting.log('connection: $state / $reason');
@@ -1035,13 +1103,11 @@ class _WatchLiveScreenState extends State<WatchLiveScreen>
             }
             // someone the user blocked: no chat line
             if (BlocksController.instance.isBlocked(senderId)) return;
-            // an emote from the host or someone on a seat plays over their picture circle, not as a chat line
-            if (_emotes.handleRow(
+            // an emote from the host or someone on a seat plays over their picture circle, and ALSO stays a chat line ("Name 😀", like a gift)
+            _emotes.handleRow(
               payload.newRecord,
               hasCircle: (id) => id == widget.stream.host.id || _seatOccupants.values.any((u) => u.id == id),
-            )) {
-              return;
-            }
+            );
             setState(
               () => _chat.add(
                 _chatLineFromRow(payload.newRecord, {sender.id: sender}),
@@ -1050,6 +1116,8 @@ class _WatchLiveScreenState extends State<WatchLiveScreen>
           },
         )
         .subscribe((status, [error]) {
+          // the live data link (chat): a drop that lasts is told to the person as an internet problem (RoomLink)
+          if (mounted) _link.server(up: status == RealtimeSubscribeStatus.subscribed);
           if (status == RealtimeSubscribeStatus.subscribed) {
             unawaited(catchUpOwnEntry(widget.stream.id, _effects, meId: meId, me: context.read<AuthController>().user));
           }
@@ -1069,7 +1137,7 @@ class _WatchLiveScreenState extends State<WatchLiveScreen>
         );
     return LiveChatLine(
       sender,
-      row['body'] as String,
+      chatTextOf(row['body'] as String),
       gift: row['kind'] == 'gift',
       system: row['kind'] == 'system',
       pinned: row['pinned'] as bool? ?? false,
@@ -1137,6 +1205,7 @@ class _WatchLiveScreenState extends State<WatchLiveScreen>
     _msgController.dispose();
     _effects.dispose();
     _emotes.dispose();
+    _link.dispose();
     _chatChannel?.unsubscribe();
     _seatSyncTimer?.cancel();
     _seatsChannel?.unsubscribe();
@@ -1164,10 +1233,11 @@ class _WatchLiveScreenState extends State<WatchLiveScreen>
     context.read<SessionController>().ensureLiked(widget.stream.id); // the person's own like (who liked) stays, once; tapping again never un-likes
   }
 
-  Future<void> _send() async {
-    final text = _msgController.text.trim();
-    if (text.isEmpty) return;
-    _msgController.clear();
+  /// Sends the composer's text; [reaction] (an emoji picked in the emoji sheet) is sent as a marked chat row instead and leaves what the person was typing alone.
+  Future<void> _send({String? reaction}) async {
+    final text = reaction != null ? reactionBody(reaction) : _msgController.text.trim();
+    if (text.trim().isEmpty) return;
+    if (reaction == null) _msgController.clear();
     if (_isReal) {
       final uid = context.read<AuthController>().user?.id;
       if (uid == null) return;
@@ -1179,14 +1249,20 @@ class _WatchLiveScreenState extends State<WatchLiveScreen>
         });
       } catch (e) {
         if (!mounted) return;
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(friendlyError(e))));
+        // a message the internet did not let through is given back to the person (their box was cleared when they tapped send) and can be tapped again
+        VoidCallback? retry;
+        if (reaction != null) {
+          retry = () => _send(reaction: reaction);
+        } else if (isNetworkError(e) && _msgController.text.isEmpty) {
+          _msgController.text = text;
+          retry = _send;
+        }
+        showSendFailure(context, e, onRetry: retry);
       }
       return;
     }
     final me = context.read<AuthController>().user ?? Mock.me;
-    setState(() => _chat.add(LiveChatLine(me, text)));
+    setState(() => _chat.add(LiveChatLine(me, chatTextOf(text))));
   }
 
   /// Everyone worth gifting: the host plus anyone currently seated, deduped
@@ -1305,7 +1381,7 @@ class _WatchLiveScreenState extends State<WatchLiveScreen>
           AppColors.primaryBright,
           () => AppNav.games(context),
         ),
-        ToolSpec(
+        if (FeatureFlags.walletEntriesVisible) ToolSpec(
           Icons.savings_rounded,
           'Coin Bag',
           AppColors.gold,
@@ -1317,9 +1393,11 @@ class _WatchLiveScreenState extends State<WatchLiveScreen>
           const Color(0xFF818CF8),
           () => AppNav.notifications(context),
         ),
-        ToolSpec(Icons.inbox_rounded, 'Inbox', const Color(0xFF34D399), () {
+        if (FeatureFlags.directMessagesVisible) ToolSpec(Icons.inbox_rounded, 'Inbox', const Color(0xFF34D399), () {
           AppNav.open(context, const MessagesScreen());
         }),
+        // mutes the sound of gift effects on THIS phone (matters most on a seat, where the microphone could send it back into the live)
+        roomEffectToolSpec(context),
         ToolSpec(
           Icons.ios_share_rounded,
           'Share',
@@ -1505,6 +1583,8 @@ class _WatchLiveScreenState extends State<WatchLiveScreen>
     final engine = _engine;
     final lk = _lk;
     if (lk != null) {
+      // video PK: both hosts' pictures side by side, from the battle's shared room
+      if (_pkStage && _pk != null) return _liveKitPkStage(lk);
       // MS cloud: the host's own picture, or the waiting / error text while there is none
       final track = lk.hostVideo;
       return track == null ? _waitingForVideo() : lk.video(track);
@@ -1559,7 +1639,7 @@ class _WatchLiveScreenState extends State<WatchLiveScreen>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          ConnectionBanner(reconnecting: _reconnecting, failure: _connectionFailure),
+          ListenableBuilder(listenable: _link, builder: (context, _) => ConnectionBanner(reconnecting: _reconnecting, failure: _connectionFailure, notice: _link.notice)),
           Row(
             children: [
               Expanded(
@@ -1701,6 +1781,7 @@ class _WatchLiveScreenState extends State<WatchLiveScreen>
 
   Widget _chatColumn() {
     return Container(
+      constraints: const BoxConstraints(maxHeight: 220),
       padding: const EdgeInsets.only(left: 14, right: 6),
       // shrinkWrap — see the same note in watch_audio_room_screen.dart: an
       // un-shrinkwrapped Scrollable claims its whole box for hit-testing
@@ -1711,10 +1792,7 @@ class _WatchLiveScreenState extends State<WatchLiveScreen>
         children: [
           if (_room.notice != null) PinnedNoticeBanner(_room.notice!),
           Flexible(
-            // three chat lines show at a time (owner, 2026-11-07); older ones are a scroll away
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: kLiveChatVisibleHeight),
-              child: ListView.builder(
+            child: ListView.builder(
             reverse: true,
             shrinkWrap: true,
             padding: EdgeInsets.zero,
@@ -1729,7 +1807,6 @@ class _WatchLiveScreenState extends State<WatchLiveScreen>
                 ),
               );
             },
-            ),
             ),
           ),
         ],
@@ -1888,7 +1965,8 @@ class _WatchLiveScreenState extends State<WatchLiveScreen>
       }
       return;
     }
-    _msgController.text = picked.emoji ?? '';
-    await _send();
+    final emoji = picked.emoji;
+    if (emoji == null || emoji.trim().isEmpty) return;
+    await _send(reaction: emoji);
   }
 }

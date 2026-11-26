@@ -71,17 +71,29 @@ class _VipScreenState extends State<VipScreen> {
   @override
   Widget build(BuildContext context) {
     final coins = _coins(context);
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('VIP'),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 16),
-            child: Center(child: _CoinChip(coins: coins)),
+    // two tabs, VIP and SVIP (owner, 2026-11-16): the same list of cards, split by the tier the panel gave each product
+    return DefaultTabController(
+      length: 2,
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('VIP'),
+          actions: [
+            Padding(
+              padding: const EdgeInsets.only(right: 16),
+              child: Center(child: _CoinChip(coins: coins)),
+            ),
+          ],
+          bottom: TabBar(
+            key: const ValueKey('vip-tabs'),
+            indicatorColor: AppColors.gold,
+            labelColor: AppColors.gold,
+            unselectedLabelColor: AppColors.textMuted,
+            labelStyle: const TextStyle(fontFamily: 'Poppins', fontWeight: FontWeight.w700, fontSize: 14),
+            tabs: const [Tab(key: ValueKey('vip-tab'), text: 'VIP'), Tab(key: ValueKey('svip-tab'), text: 'SVIP')],
           ),
-        ],
+        ),
+        body: _body(),
       ),
-      body: _body(),
     );
   }
 
@@ -99,11 +111,20 @@ class _VipScreenState extends State<VipScreen> {
       if (_error != null) return _message(_error!, retry: true);
       return const Center(child: CircularProgressIndicator());
     }
-    if (products.isEmpty) return _message('No VIP products yet.');
+    return TabBarView(
+      children: [
+        _grid([for (final p in products) if (!p.isSvip) p], const ValueKey('vip-grid'), 'No VIP products yet.'),
+        _grid([for (final p in products) if (p.isSvip) p], const ValueKey('svip-grid'), 'No SVIP products yet.'),
+      ],
+    );
+  }
+
+  Widget _grid(List<VipProduct> products, Key key, String emptyText) {
+    if (products.isEmpty) return _message(emptyText);
     return RefreshIndicator(
       onRefresh: _load,
       child: GridView.builder(
-        key: const ValueKey('vip-grid'),
+        key: key,
         padding: const EdgeInsets.fromLTRB(20, 16, 20, 40),
         physics: const AlwaysScrollableScrollPhysics(),
         gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2, mainAxisSpacing: 12, crossAxisSpacing: 12, childAspectRatio: 0.8),

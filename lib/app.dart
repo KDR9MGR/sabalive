@@ -15,6 +15,8 @@ import 'features/live/live_access_exit.dart';
 import 'features/live/widgets/home_notice_layer.dart';
 import 'features/live/widgets/live_back_guard.dart';
 import 'features/maintenance/maintenance_banner.dart';
+import 'features/release/play_update_gate.dart';
+import 'features/release/update_lock_watcher.dart';
 import 'features/release/update_required_gate.dart';
 import 'features/maintenance/maintenance_screen.dart';
 import 'features/calls/incoming_call_banner.dart';
@@ -28,6 +30,7 @@ import 'state/auth_controller.dart';
 import 'state/calls_controller.dart';
 import 'state/live_streams_controller.dart';
 import 'state/maintenance_controller.dart';
+import 'state/play_update_controller.dart';
 import 'state/session_controller.dart';
 import 'state/theme_config_controller.dart';
 import 'state/wallet_controller.dart';
@@ -102,10 +105,20 @@ class SabaLiveApp extends StatelessWidget {
             // "Update required" covers the app when this build is below the server's minimum version
             child: UpdateRequiredGate(
               controller: RemoteConfigController.instance,
-              child: _LiveBanWatcher(
-                child: _MaintenanceOverlay(
-                  child: Stack(
-                    children: [?child, const _HomeNotices(), const _ActiveLiveSessionOverlay()],
+              // Google Play's own check: a newer version on Play for this phone covers the app until the phone has it (lib/state/play_update_controller.dart)
+              child: PlayUpdateGate(
+                controller: PlayUpdateController.instance,
+                // either update screen covers the app but tears nothing down: take a running live down so it does not go on behind the cover
+                child: UpdateLockWatcher(
+                  listenable: _updateLocks,
+                  isLocked: () => RemoteConfigController.instance.updateRequired || PlayUpdateController.instance.locked,
+                  onLocked: () => context.read<ActiveLiveSessionController>().end(),
+                  child: _LiveBanWatcher(
+                    child: _MaintenanceOverlay(
+                      child: Stack(
+                        children: [?child, const _HomeNotices(), const _ActiveLiveSessionOverlay()],
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -118,6 +131,9 @@ class SabaLiveApp extends StatelessWidget {
     );
   }
 }
+
+/// Changes of either "Update required" lock (the server's minimum version, Google Play's own check), for `UpdateLockWatcher`.
+final Listenable _updateLocks = Listenable.merge([RemoteConfigController.instance, PlayUpdateController.instance]);
 
 /// Gets the system back button BEFORE the app's root Navigator does, so a live that
 /// is on screen answers it (closing whatever is open over the live, else asking
