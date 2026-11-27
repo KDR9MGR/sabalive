@@ -1,0 +1,26 @@
+<!doctype html><meta charset="utf-8"><title>detect</title>
+<body style="font:14px sans-serif"><pre id="log">starting…</pre>
+<script type="module">
+const log = (s) => { document.getElementById('log').textContent += '\n' + s; };
+try {
+  const { FaceLandmarker, FilesetResolver } = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/vision_bundle.mjs');
+  const fileset = await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.21/wasm');
+  const lm = await FaceLandmarker.createFromOptions(fileset, {
+    baseOptions: { modelAssetPath: '/face_landmarker.task' },
+    runningMode: 'IMAGE', numFaces: 1, outputFaceBlendshapes: true,
+  });
+  log('model loaded');
+  for (const name of ['photo1', 'photo2']) {
+    const img = new Image(); img.src = '/' + name + '.png'; await img.decode();
+    const r = lm.detect(img);
+    if (!r.faceLandmarks.length) { log(name + ': NO FACE'); continue; }
+    const shapes = {};
+    for (const c of (r.faceBlendshapes[0]?.categories ?? [])) shapes[c.categoryName] = c.score;
+    const body = JSON.stringify({ width: img.naturalWidth, height: img.naturalHeight, count: r.faceLandmarks[0].length,
+      landmarks: r.faceLandmarks[0].map(p => [p.x, p.y, p.z]), blendshapes: shapes });
+    await fetch('/save?name=' + name, { method: 'POST', body });
+    log(name + ': ' + r.faceLandmarks[0].length + ' landmarks, smile ' + ((shapes.mouthSmileLeft + shapes.mouthSmileRight) / 2).toFixed(2) + ', jawOpen ' + shapes.jawOpen.toFixed(2));
+  }
+  log('DONE');
+} catch (e) { log('ERROR: ' + e); }
+</script>

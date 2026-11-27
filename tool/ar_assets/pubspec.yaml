@@ -1,0 +1,7 @@
+name: ar_assets
+description: Draws the 2D sprites of the AR face filters (see sprites.dart).
+publish_to: none
+environment:
+  sdk: ^3.0.0
+dependencies:
+  image: 4.9.2

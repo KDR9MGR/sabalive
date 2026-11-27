@@ -9,6 +9,7 @@ import 'package:livekit_client/livekit_client.dart' as lk;
 import '../config/supabase_client.dart';
 import '../core/media/device_performance.dart';
 import '../core/network/room_link.dart';
+import 'ar_filters.dart';
 import 'beauty_filter.dart';
 import 'webrtc_audio_options.dart';
 
@@ -402,9 +403,12 @@ class LiveKitSession {
   Future<bool> setBeauty(BeautyParams params) async {
     _beautyWanted = params.clamped;
     if (!beautySupported) return false;
-    if (!_beautyWanted.enabled && _beautyTrackId == null) return true; // never switched on: nothing to attach
+    if (!_beautyWanted.wantsFilter && _beautyTrackId == null) return true; // never switched on: nothing to attach
     return _syncBeauty();
   }
+
+  /// What the AR face filters are doing on the camera (off / loading / searching / tracking / failed), for the host's picker.
+  Future<ArState> arStatus() => _beauty.arStatus();
 
   Future<bool> _syncBeauty() async {
     final id = _localVideoTrack?.mediaStreamTrack.id;
@@ -419,7 +423,7 @@ class LiveKitSession {
   /// A camera track came or changed: if Beauty is (or was) on, put the filter on the new one.
   void _resyncBeauty() {
     if (_closed || !beautySupported) return;
-    if (!_beautyWanted.enabled && _beautyTrackId == null) return;
+    if (!_beautyWanted.wantsFilter && _beautyTrackId == null) return;
     unawaited(_syncBeauty().catchError((Object _) => false));
   }
 

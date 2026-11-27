@@ -16,7 +16,7 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         // The beauty filter for lives on MS cloud (video lives); see lib/services/beauty_filter.dart. Nothing runs until the host switches Beauty on.
-        BeautyChannel(flutterEngine.dartExecutor.binaryMessenger)
+        BeautyChannel(flutterEngine.dartExecutor.binaryMessenger, applicationContext)
         // Playing a song from the phone into a live on MS cloud; see lib/services/livekit_music_engine.dart. Nothing runs until the host starts a song.
         MusicChannel(flutterEngine.dartExecutor.binaryMessenger)
         // What kind of phone this is (RAM, chip), for light mode on budget phones; see lib/core/media/device_performance.dart. Read-only.

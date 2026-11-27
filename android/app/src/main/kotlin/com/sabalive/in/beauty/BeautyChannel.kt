@@ -1,5 +1,6 @@
 package com.sabalive.`in`.beauty
 
+import android.content.Context
 import android.util.Log
 import com.cloudwebrtc.webrtc.FlutterWebRTCPlugin
 import com.cloudwebrtc.webrtc.video.LocalVideoTrack
@@ -12,12 +13,13 @@ import io.flutter.plugin.common.MethodChannel
  *
  *   available()                        -> true when the video library's plugin is up (a live on MS cloud can be filtered)
  *   attach(trackId)                    -> puts the filter on that local camera track; true when it is there. A camera switch makes a NEW track, so the app attaches again.
- *   set(on, smooth, whiten, redness, sharpness) -> the levels (0..1); also kept for the next attach
+ *   set(on, smooth, whiten, redness, sharpness, grade) -> the levels (0..1) and the colour stage of the chosen look (a map, see BeautyGrade; none = no look), plus ar (the id of the AR face filter or null) and light (a budget phone); also kept for the next attach
+ *   arStatus()                         -> the AR face filters' state: off / loading / searching / tracking / failed: ...
  *   detach()                           -> takes the filter off and frees it
  *
  * Every answer is a plain value and nothing here throws into Flutter: a failure answers false.
  */
-class BeautyChannel(messenger: BinaryMessenger) {
+class BeautyChannel(messenger: BinaryMessenger, private val appContext: Context) {
     private var track: LocalVideoTrack? = null
     private var processor: BeautyVideoProcessor? = null
     private var on = false
@@ -25,6 +27,9 @@ class BeautyChannel(messenger: BinaryMessenger) {
     private var whiten = 0.0
     private var redness = 0.0
     private var sharpness = 0.0
+    private var grade = BeautyGrade.NONE
+    private var arFilter: String? = null
+    private var light = false
 
     init {
         MethodChannel(messenger, CHANNEL).setMethodCallHandler { call, result ->
@@ -47,9 +52,13 @@ class BeautyChannel(messenger: BinaryMessenger) {
                 whiten = call.argument<Double>("whiten") ?: 0.0
                 redness = call.argument<Double>("redness") ?: 0.0
                 sharpness = call.argument<Double>("sharpness") ?: 0.0
-                processor?.setParams(on, smooth, whiten, redness, sharpness)
+                grade = BeautyGrade.fromMap(call.argument<Map<*, *>>("grade"))   // an older app sends none: no colour stage
+                arFilter = call.argument<String>("ar")?.takeIf { it.isNotEmpty() }
+                light = call.argument<Boolean>("light") ?: false
+                processor?.setParams(on, smooth, whiten, redness, sharpness, grade, arFilter, light)
                 result.success(processor?.isBroken != true)
             }
+            "arStatus" -> result.success(processor?.arStatus ?: if (arFilter != null) "loading" else "off")
             "detach" -> {
                 detach()
                 result.success(true)
@@ -64,8 +73,8 @@ class BeautyChannel(messenger: BinaryMessenger) {
         val local = plugin.getLocalTrack(trackId) as? LocalVideoTrack ?: return false
         if (track === local && processor != null) return true
         detach()
-        val created = BeautyVideoProcessor()
-        created.setParams(on, smooth, whiten, redness, sharpness)
+        val created = BeautyVideoProcessor(appContext)
+        created.setParams(on, smooth, whiten, redness, sharpness, grade, arFilter, light)
         local.addProcessor(created)
         track = local
         processor = created

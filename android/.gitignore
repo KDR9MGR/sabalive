@@ -15,3 +15,6 @@ key.properties
 
 # Kotlin/Gradle build cache
 .kotlin/
+
+# Gradle build output of the app module (the AR board test writes pictures of faces into app/build/ar-previews and reads photos from app/build/ar-board: they must never be committed)
+/app/build/

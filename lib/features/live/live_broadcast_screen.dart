@@ -35,7 +35,10 @@ import '../../state/room_moderation.dart';
 import '../../data/social_repository.dart';
 import '../../router/app_nav.dart';
 import '../../services/agora_errors.dart';
+import '../../services/ar_filters.dart';
+import '../../services/auto_natural_look.dart';
 import '../../services/beauty_filter.dart';
+import '../../services/beauty_looks.dart';
 import '../../services/agora_service.dart';
 import '../../services/livekit_music_engine.dart';
 import '../../services/livekit_session.dart';
@@ -48,6 +51,8 @@ import '../../state/wallet_controller.dart';
 import '../../theme/app_colors.dart';
 import '../messages/messages_screen.dart';
 import 'seat_move.dart';
+import 'widgets/ar_filter_picker.dart';
+import 'widgets/beauty_looks_row.dart';
 import 'widgets/chat_composer.dart';
 import 'widgets/room_admins_sheet.dart';
 import 'widgets/emote_overlay.dart';
@@ -146,6 +151,16 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
   double _beautyWhiten = 0.3;
   double _beautyRedness = 0.1;
   double _beautySharpness = 0.1;
+  // A "look" (Natural, Glow, Rosy, Golden, Studio; lib/services/beauty_looks.dart) fills the four sliders above with its preset and adds a colour stage in the phone's
+  // own filter, so it exists on MS cloud lives only (Agora's filter has no colour stage). The strength scales the whole look.
+  BeautyLook? _beautyLook;
+  double _beautyStrength = kDefaultLookStrength;
+  // An AR face filter (hearts, a crown, a halo ...; lib/services/ar_filters.dart) drawn on the host's face inside the video by the phone's own filter: MS cloud lives only.
+  // It works whether or not Beauty is on.
+  String? _arFilter;
+  // Picking an AR filter brings the Natural look by itself (never over a choice of the host): see AutoNaturalLook.
+  final AutoNaturalLook _autoLook = AutoNaturalLook();
+  ({double smooth, double whiten, double redness, double sharpness})? _autoSaved;
 
   // Seat controls — real and synced everywhere (live_stream_seats /
   // live_streams.seat_count / locked_seats). Video mode shows seats too now
@@ -1389,9 +1404,12 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
             whiten: _beautyWhiten,
             redness: _beautyRedness,
             sharpness: _beautySharpness,
+            look: _beautyLook,
+            strength: _beautyStrength,
+            arFilter: _arFilter,
           )) ??
           false;
-      if (!ok && _beautyOn && mounted && !_beautyWarned) {
+      if (!ok && (_beautyOn || _arFilter != null) && mounted && !_beautyWarned) {
         _beautyWarned = true;
         _snack('The beauty filter could not start on this phone');
       }
@@ -1412,20 +1430,89 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
     );
   }
 
+  /// Puts the four sliders where the chosen look sets them at the current strength (the host may move them by hand afterwards).
+  void _fillSlidersFromLook() {
+    final look = _beautyLook;
+    if (look == null) return;
+    final levels = look.levels(_beautyStrength);
+    _beautySmooth = levels.smooth;
+    _beautyWhiten = levels.whiten;
+    _beautyRedness = levels.redness;
+    _beautySharpness = levels.sharpness;
+  }
+
+  /// The AR filter changed: the Natural look comes with the first one (and goes with it), unless the host has made their own Beauty choice.
+  void _onArFilterPicked(String? id) {
+    final step = _autoLook.onArFilterChanged(previous: _arFilter, next: id, beautyOn: _beautyOn, chosenLook: _beautyLook);
+    _arFilter = id;
+    switch (step) {
+      case AutoLookStep.apply:
+        _autoSaved = (smooth: _beautySmooth, whiten: _beautyWhiten, redness: _beautyRedness, sharpness: _beautySharpness);
+        _beautyLook = AutoNaturalLook.look;
+        _beautyStrength = AutoNaturalLook.strength;
+        _beautyOn = true;
+        _fillSlidersFromLook();
+      case AutoLookStep.revert:
+        final saved = _autoSaved;
+        if (saved != null) {
+          _beautySmooth = saved.smooth;
+          _beautyWhiten = saved.whiten;
+          _beautyRedness = saved.redness;
+          _beautySharpness = saved.sharpness;
+        }
+        _autoSaved = null;
+        _beautyLook = null;
+        _beautyStrength = kDefaultLookStrength;
+        _beautyOn = false;
+      case AutoLookStep.none:
+        break;
+    }
+  }
+
   Future<void> _openBeautyPanel() async {
     // MS cloud lives have the phone's own filter on Android; an iPhone's MS cloud live does not have one yet
     if (_onLiveKit && !(_lk?.beautySupported ?? false)) {
       _snack('The beauty filter is not available in this live yet');
       return;
     }
+    var tab = 0; // 0 = Beauty, 1 = AR filters (MS cloud lives only)
     await showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       backgroundColor: AppColors.bgElevated,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(26)),
       ),
       builder: (_) => StatefulBuilder(
         builder: (context, setSheetState) {
+          Widget tabButton(String label, int index) {
+            final on = tab == index;
+            return Expanded(
+              child: GestureDetector(
+                key: ValueKey('beauty-tab-$index'),
+                onTap: () => setSheetState(() => tab = index),
+                behavior: HitTestBehavior.opaque,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(vertical: 9),
+                  decoration: BoxDecoration(
+                    gradient: on ? AppColors.primaryGradient : null,
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  alignment: Alignment.center,
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      fontFamily: 'Poppins',
+                      fontWeight: FontWeight.w600,
+                      fontSize: 13,
+                      color: on ? Colors.white : AppColors.textSecondary,
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }
+
           Future<void> apply() async {
             setSheetState(() {});
             setState(() {});
@@ -1452,6 +1539,7 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
                   value: value,
                   onChanged: _beautyOn
                       ? (v) {
+                          _autoLook.hostTouchedBeauty();
                           onChanged(v);
                           apply();
                         }
@@ -1463,11 +1551,25 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
           }
 
           return SafeArea(
-            child: Padding(
+            child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(20, 16, 20, 24),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (_onLiveKit) ...[
+                    Row(children: [tabButton('Beauty', 0), const SizedBox(width: 8), tabButton('AR filters', 1)]),
+                    const SizedBox(height: 14),
+                  ],
+                  if (_onLiveKit && tab == 1)
+                    ArFilterPicker(
+                      selected: _arFilter,
+                      onPick: (id) {
+                        _onArFilterPicked(id);
+                        apply();
+                      },
+                      statusLoader: () => _lk?.arStatus() ?? Future.value(ArState.off),
+                    )
+                  else ...[
                   Row(
                     children: [
                       const Text(
@@ -1483,6 +1585,7 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
                         value: _beautyOn,
                         activeThumbColor: AppColors.primaryBright,
                         onChanged: (v) {
+                          _autoLook.hostTouchedBeauty();
                           _beautyOn = v;
                           apply();
                         },
@@ -1490,10 +1593,33 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
                     ],
                   ),
                   const SizedBox(height: 8),
+                  if (_onLiveKit) ...[
+                    BeautyLooksRow(
+                      selected: _beautyLook,
+                      strength: _beautyStrength,
+                      onPick: (look) {
+                        _autoLook.hostTouchedBeauty();
+                        _beautyLook = look;
+                        if (look != null) {
+                          _beautyOn = true; // choosing a look switches the filter on: a look that does nothing reads as broken
+                          _fillSlidersFromLook();
+                        }
+                        apply();
+                      },
+                      onStrength: (v) {
+                        _autoLook.hostTouchedBeauty();
+                        _beautyStrength = v;
+                        _fillSlidersFromLook();
+                        apply();
+                      },
+                    ),
+                    const SizedBox(height: 8),
+                  ],
                   slider('Smooth', _beautySmooth, (v) => _beautySmooth = v),
                   slider('Whiten', _beautyWhiten, (v) => _beautyWhiten = v),
                   slider('Redness', _beautyRedness, (v) => _beautyRedness = v),
                   slider('Sharpen', _beautySharpness, (v) => _beautySharpness = v),
+                  ],
                 ],
               ),
             ),
@@ -2502,7 +2628,7 @@ class _LiveBroadcastScreenState extends State<LiveBroadcastScreen>
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Icon(
-                                _beautyOn
+                                (_beautyOn || _arFilter != null)
                                     ? Icons.auto_awesome_rounded
                                     : Icons.auto_awesome_outlined,
                                 size: 14,

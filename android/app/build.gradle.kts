@@ -89,6 +89,10 @@ dependencies {
     // library's own classes (org.webrtc.*). flutter_webrtc brings this exact library at run time; keep the version equal to the one in
     // flutter_webrtc/android/build.gradle (1.6.3 uses 150.7871.04), or the filter is compiled against one API and run on another.
     implementation("io.github.webrtc-sdk:android:150.7871.04")
+    // Face tracking for the AR face filters (android/app/src/main/kotlin/com/sabalive/in/ar): Google's MediaPipe Face Landmarker (Apache-2.0), the model is
+    // assets/ar/face_landmarker.task. Pinned: the docs say "latest.release", which would change the app under our feet. 0.10.35 (from Google's Maven repository)
+    // keeps the API the code is written for; the 1.x line pulls in more libraries (about 32 MB of native code instead of 21).
+    implementation("com.google.mediapipe:tasks-vision:0.10.35")
     // unit tests of the pure sound maths of the MS cloud music mixer (android/app/src/test), run on the JVM: ./gradlew :app:testDebugUnitTest
     testImplementation("junit:junit:4.13.2")
 }
