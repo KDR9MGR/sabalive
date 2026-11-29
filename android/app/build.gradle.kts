@@ -65,6 +65,16 @@ android {
 
     buildTypes {
         release {
+            // Optional, for a SMALLER test APK (scripts/staging/build_apk.sh with STAGING_TARGET_PLATFORM): keep the native libraries of ONE phone type only. Flutter's own
+            // --target-platform only filters Flutter's libraries, and its Gradle plugin sets its own abiFilters on every build type (so a defaultConfig filter is overridden): this
+            // runs after it and replaces them, for ALL libraries (video, games, face). Normal builds (Play, the universal APK) do not set it and are unchanged. The version code is
+            // NOT touched (unlike --split-per-abi).
+            (project.findProperty("abiOnly") as String?)?.takeIf { it.isNotBlank() }?.let { abi ->
+                ndk {
+                    abiFilters.clear()
+                    abiFilters.add(abi)
+                }
+            }
             signingConfig = if (keystorePropertiesFile.exists()) {
                 signingConfigs.getByName("release")
             } else {

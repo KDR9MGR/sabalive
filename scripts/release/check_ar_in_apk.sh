@@ -13,7 +13,10 @@ LIST=$(unzip -l "$APK")
 for f in assets/ar/face_landmarker.task assets/ar/meshes/crown.bin assets/ar/meshes/glasses_frame.bin assets/ar/meshes/butterfly.bin assets/ar/sprites/heart.png assets/ar/sprites/flower_wreath.png; do
   grep -q " $f\$" <<<"$LIST" || bad "$f is not in the apk"
 done
-for abi in arm64-v8a armeabi-v7a x86_64; do
+# every phone type the apk is built for (it may be just one: a single-platform build) must carry MediaPipe's native library
+ABIS=$(grep -oE "lib/[a-z0-9_-]+/libflutter\.so" <<<"$LIST" | cut -d/ -f2)
+[ -n "$ABIS" ] || bad "no phone type found in the apk (no libflutter.so)"
+for abi in $ABIS; do
   grep -q "lib/$abi/libmediapipe_tasks_jni.so" <<<"$LIST" || bad "MediaPipe's native library for $abi is missing"
 done
 
