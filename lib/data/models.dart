@@ -140,6 +140,7 @@ class LiveStream {
     this.hostAgoraUid,
     this.startedAt,
     this.rtcProvider = RtcProvider.agora,
+    this.featuredRank,
   });
 
   factory LiveStream.fromRow(Map<String, dynamic> row, AppUser host) =>
@@ -156,6 +157,7 @@ class LiveStream {
         hostAgoraUid: row['host_agora_uid'] as int?,
         startedAt: DateTime.tryParse(row['started_at'] as String? ?? '')?.toLocal(),
         rtcProvider: RtcProvider.fromDb(row['rtc_provider']),
+        featuredRank: row['featured_rank'] as int?,
       );
 
   final String id;
@@ -175,6 +177,10 @@ class LiveStream {
 
   /// Which real-time server carries this room (`live_streams.rtc_provider`): every older room, and a database without the column, is Agora.
   final RtcProvider rtcProvider;
+
+  /// The Master panel's Featured order (`live_streams.featured_rank`, sabalive migration 20261129100000): 1 is the very top of the live list. Null = not featured, which is every
+  /// live on a database without the column. The list shows featured lives first, in this order ([LiveStreamsController.streams]).
+  final int? featuredRank;
 
   bool get onLiveKit => rtcProvider == RtcProvider.livekit;
 

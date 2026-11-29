@@ -53,11 +53,13 @@ class LiveStreamsController extends ChangeNotifier with WidgetsBindingObserver {
   bool _inLiveRoom = false;
   bool _disposed = false;
 
-  /// Live now, minus lives hosted by someone the user has blocked — the most
-  /// watched first (ties: the one that went live most recently).
+  /// Live now, minus lives hosted by someone the user has blocked. Lives the Master panel FEATURED come first, in the order set there (rank 1 at the very top); then the
+  /// rest, the most watched first (ties: the one that went live most recently), exactly as before.
   List<LiveStream> get streams {
     final list = _blocks.withoutBlocked(_streams, (s) => s.host.id).toList();
     list.sort((a, b) {
+      final byFeatured = compareFeatured(a, b);
+      if (byFeatured != 0) return byFeatured;
       final byViews = b.viewers.compareTo(a.viewers);
       if (byViews != 0) return byViews;
       final aStart = a.startedAt, bStart = b.startedAt;
@@ -65,6 +67,16 @@ class LiveStreamsController extends ChangeNotifier with WidgetsBindingObserver {
       return bStart.compareTo(aStart);
     });
     return List.unmodifiable(list);
+  }
+
+  /// Featured (a rank) before not featured; a lower rank before a higher one; two lives with the same rank, or two that are not featured, tie (the caller goes on to viewers).
+  @visibleForTesting
+  static int compareFeatured(LiveStream a, LiveStream b) {
+    final ra = a.featuredRank, rb = b.featuredRank;
+    if (ra == null && rb == null) return 0;
+    if (ra == null) return 1;
+    if (rb == null) return -1;
+    return ra.compareTo(rb);
   }
 
   bool get loading => _loading;

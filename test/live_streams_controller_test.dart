@@ -8,8 +8,8 @@ import 'package:sabalive/state/live_streams_controller.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  LiveStream live(String id, int viewers) =>
-      LiveStream(id: id, host: AppUser(id: 'h$id', name: 'H$id', username: '@h$id'), title: 't', category: 'Chat', viewers: viewers);
+  LiveStream live(String id, int viewers, {int? featuredRank}) =>
+      LiveStream(id: id, host: AppUser(id: 'h$id', name: 'H$id', username: '@h$id'), title: 't', category: 'Chat', viewers: viewers, featuredRank: featuredRank);
 
   late int reads;
   late int listens;
@@ -50,6 +50,33 @@ void main() {
     expect(c.loading, isFalse);
     expect([for (final s in c.streams) s.id], ['b', 'a']);
     c.dispose();
+  });
+
+  testWidgets('lives the Master panel featured come first, in rank order; the rest stay most watched first', (t) async {
+    final c = make();
+    await t.pump();
+    served = [live('a', 5), live('b', 50), live('c', 500), live('d', 1, featuredRank: 2), live('e', 9000, featuredRank: 1), live('f', 700, featuredRank: 2)];
+    emit!.call();
+    await t.pump();
+    // rank 1 first; the two with rank 2 tie, so the more watched (f) goes before d; then the rest by viewers
+    expect([for (final s in c.streams) s.id], ['e', 'f', 'd', 'c', 'b', 'a']);
+    c.dispose();
+  });
+
+  testWidgets('a live with no featured order is listed exactly as before (an older database has no column)', (t) async {
+    final c = make();
+    await t.pump();
+    expect(c.streams.every((s) => s.featuredRank == null), isTrue);
+    expect([for (final s in c.streams) s.id], ['b', 'a']);
+    c.dispose();
+  });
+
+  test('a database row without the column or with a number reads as null or that number', () {
+    final host = AppUser(id: 'h', name: 'H', username: '@h');
+    final base = {'id': 'x', 'title': 't', 'category': 'Chat', 'viewer_count': 3};
+    expect(LiveStream.fromRow(base, host).featuredRank, isNull);
+    expect(LiveStream.fromRow({...base, 'featured_rank': null}, host).featuredRank, isNull);
+    expect(LiveStream.fromRow({...base, 'featured_rank': 4}, host).featuredRank, 4);
   });
 
   testWidgets('a stream of Realtime events reads at most once every 8 seconds (it used to be up to 40 a minute)', (t) async {
