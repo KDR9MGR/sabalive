@@ -1,6 +1,6 @@
 -- Down script for supabase/migrations/20261130110000_featured_viewer_boost.sql
--- Applied BY HAND only. Takes the "lift" off featured lives and puts the viewer-count trigger back exactly as it was (20260926093000): the 30-second job, the trigger, the two
--- new functions and live_streams.featured_boost go. Every live's shown count is first put back to its real audience (shown - lift), so nothing is left inflated.
+-- Applied BY HAND only. Takes the "lift" off featured lives and puts the viewer-count trigger back exactly as it was (20260926093000): the 30-second job, the trigger, the three
+-- new functions, the settings table and live_streams.featured_boost go. Every live's shown count is first put back to its real audience (shown - lift), so nothing is left inflated.
 -- Featured ORDER (featured_rank) is not touched: the panel keeps working, apps with the featured order keep listing featured lives first, older apps go back to sorting by viewers.
 -- Also the way out when the next bundle and a forced update make the lift unnecessary.
 begin;
@@ -45,5 +45,7 @@ end;
 $outer$;
 
 drop function if exists public.refresh_featured_viewer_boosts();
+drop function if exists public.admin_set_featured_boost(boolean, integer);
+drop table if exists public.featured_boost_settings;
 
 commit;

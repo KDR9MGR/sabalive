@@ -2,7 +2,7 @@
 -- Proves 20261130110000 (featured lives stay on top in apps that sort by viewer_count): the lift puts each featured running live just above the most watched live that is NOT
 -- featured and above the featured lives below it (rank 1 on top), the real audience is always shown - lift, the viewer-count trigger keeps the lift on joins / leaves and still writes
 -- nothing when nothing changed, the refresh is idempotent, an un-featured or ended live gets its real count back, and an app user can neither write the lift nor call the refresh.
--- It orders the lives the way the OLD app does (viewer_count desc, started_at desc). Every check prints ok = t.
+-- The setting (On / Off and a minimum shown, default 200) is checked from 21 on. It orders the lives the way the OLD app does (viewer_count desc, started_at desc). Every check prints ok = t.
 set time zone 'UTC';
 insert into auth.users (id, email) values
   ('b1000000-0000-0000-0000-000000000001', 'master@x'),
@@ -42,6 +42,11 @@ select pg_temp.join_viewers('f1000000-0000-0000-0000-000000000001', 1, 8);
 select pg_temp.join_viewers('f2000000-0000-0000-0000-000000000002', 9, 12);
 select pg_temp.join_viewers('f3000000-0000-0000-0000-000000000003', 13, 15);
 select pg_temp.join_viewers('f4000000-0000-0000-0000-000000000004', 1, 10);
+
+-- 0 the setting the migration creates: On, with a minimum of 200 (owner, 2026-11-30); then the plain lift (minimum 0) for checks 1 to 20
+insert into r(check_name, ok) select '0 the migration starts the setting On with a minimum of 200 (one row)',
+  (select count(*) from public.featured_boost_settings) = 1 and (select enabled and minimum_shown = 200 from public.featured_boost_settings);
+update public.featured_boost_settings set minimum_shown = 0;
 
 -- 1 before anything is featured: the shown counts are the real ones, no lift, and the refresh finds nothing to change
 create temp table before_xmin as select id, xmin::text as x from public.live_streams;
@@ -129,6 +134,77 @@ insert into r(check_name, ok) select '18 an app user cannot write featured_boost
 set role anon;
 insert into r(check_name, ok) select '19 anon cannot call the refresh',
   pg_temp.refused($q$select public.refresh_featured_viewer_boosts()$q$);
+reset role;
+
+-- 21 the minimum (200): the lowest featured live shows at least 200, the one above it one more, everything else untouched
+select pg_temp.as_user('b1000000-0000-0000-0000-000000000001');
+select public.admin_set_featured_boost(true, 200);
+insert into r(check_name, ok) select '21 minimum 200: the only featured live (L5, real 0) shows exactly 200; the organic lives are untouched',
+  pg_temp.shown('L5') = 200 and pg_temp.boost('L5') = 200 and pg_temp.shown('L1') = 13 and pg_temp.shown('L2') = 4 and pg_temp.shown('L3') = 3;
+select public.admin_set_live_featured('f3000000-0000-0000-0000-000000000003', 1);
+insert into r(check_name, ok) select '22 a second featured live (L3, real 3) at rank 1 shows 201, above L5 at 200; the old app lists L3, L5, then the rest by viewers',
+  pg_temp.shown('L3') = 201 and pg_temp.shown('L5') = 200 and pg_temp.old_app_order() = 'L3,L5,L1,L2';
+insert into r(check_name, ok) select '23 the real audience is still shown - lift (L3 = 3, L5 = 0)',
+  (select viewer_count - featured_boost from public.live_streams where title = 'L3') = 3
+  and (select viewer_count - featured_boost from public.live_streams where title = 'L5') = 0;
+-- an organic live above the minimum: the featured lives go above IT
+update public.live_streams set viewer_count = 250 where title = 'L1';
+select public.refresh_featured_viewer_boosts();
+insert into r(check_name, ok) select '24 an organic live at 250 (above the minimum): the featured lives are lifted above it (L5 251, L3 252)',
+  pg_temp.shown('L5') = 251 and pg_temp.shown('L3') = 252 and pg_temp.old_app_order() = 'L3,L5,L1,L2';
+update public.live_streams set viewer_count = 13 where title = 'L1';
+select public.refresh_featured_viewer_boosts();
+insert into r(check_name, ok) select '25 and back down to the minimum when it falls again (L5 200, L3 201)',
+  pg_temp.shown('L5') = 200 and pg_temp.shown('L3') = 201;
+
+-- 26 Off: every lift goes at once, the featured ORDER stays, and featuring lifts nothing while it is Off
+select public.admin_set_featured_boost(false, 200);
+insert into r(check_name, ok) select '26 Off: no lift anywhere, real counts back (L3 3, L5 0), the featured order untouched (ranks 1 and 2), the old app lists by viewers',
+  (select count(*) from public.live_streams where featured_boost <> 0) = 0 and pg_temp.shown('L3') = 3 and pg_temp.shown('L5') = 0
+  and (select featured_rank from public.live_streams where title = 'L3') = 1 and (select featured_rank from public.live_streams where title = 'L5') = 2
+  and pg_temp.old_app_order() = 'L1,L2,L3,L5';
+select public.admin_set_live_featured('f2000000-0000-0000-0000-000000000002', 3);
+insert into r(check_name, ok) select '27 while Off, featuring another live lifts nothing (L2 stays 4)',
+  pg_temp.shown('L2') = 4 and pg_temp.boost('L2') = 0 and (select count(*) from public.live_streams where featured_boost <> 0) = 0;
+
+-- 28 back On with no minimum: the plain lift just above the organic top (L1 13): L2 14, L5 15, L3 16
+select public.admin_set_featured_boost(true, 0);
+insert into r(check_name, ok) select '28 On with minimum 0: just above the most watched live that is not featured (L2 14, L5 15, L3 16), in rank order',
+  pg_temp.shown('L2') = 14 and pg_temp.shown('L5') = 15 and pg_temp.shown('L3') = 16 and pg_temp.old_app_order() = 'L3,L5,L2,L1';
+
+-- 29 no settings row at all behaves as On with no minimum
+delete from public.featured_boost_settings;
+create temp table run3 as select public.refresh_featured_viewer_boosts() as changed;
+insert into r(check_name, ok) select '29 with no settings row the refresh still works as On with no minimum (nothing changes from check 28)',
+  pg_temp.shown('L3') = 16 and pg_temp.shown('L5') = 15 and pg_temp.shown('L2') = 14 and (select changed from run3) = 0;
+select public.admin_set_featured_boost(true, 200);
+insert into r(check_name, ok) select '30 the function writes the row again (On, 200)',
+  (select count(*) from public.featured_boost_settings) = 1 and (select enabled and minimum_shown = 200 and updated_by = 'b1000000-0000-0000-0000-000000000001' from public.featured_boost_settings);
+
+-- 31 bounds and who may change it
+create temp table bad as select
+  (select pg_temp.refused($q$select public.admin_set_featured_boost(true, -1)$q$)) as neg,
+  (select pg_temp.refused($q$select public.admin_set_featured_boost(true, 1001)$q$)) as big,
+  (select pg_temp.refused($q$select public.admin_set_featured_boost(true, null)$q$)) as nul,
+  (select pg_temp.refused($q$select public.admin_set_featured_boost(null, 10)$q$)) as nobool;
+insert into r(check_name, ok) select '31 a minimum below 0 or above 1000, a missing minimum and a missing On / Off are refused (nothing changes)',
+  neg and big and nul and nobool and (select minimum_shown from public.featured_boost_settings) = 200
+from bad;
+set role authenticated;
+select pg_temp.as_user('d1000000-0000-0000-0000-000000000001');
+insert into r(check_name, ok) select '32 an app user cannot call the setting, cannot read the table and cannot write it',
+  pg_temp.refused($q$select public.admin_set_featured_boost(false, 0)$q$)
+  and (select count(*) from public.featured_boost_settings) = 0
+  and pg_temp.refused($q$update public.featured_boost_settings set minimum_shown = 1000$q$)
+  and pg_temp.refused($q$insert into public.featured_boost_settings (singleton) values (false)$q$);
+set role anon;
+insert into r(check_name, ok) select '33 anon cannot call the setting',
+  pg_temp.refused($q$select public.admin_set_featured_boost(false, 0)$q$);
+reset role;
+select pg_temp.as_user('b1000000-0000-0000-0000-000000000001');
+set role authenticated;
+insert into r(check_name, ok) select '34 a Master can read the setting',
+  (select count(*) from public.featured_boost_settings) = 1;
 reset role;
 
 -- 20 the lift is part of every running featured live only: a live that was never featured never has one

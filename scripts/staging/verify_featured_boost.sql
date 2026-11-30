@@ -47,6 +47,7 @@ begin
     and (select viewer_count = 0 and featured_boost = 0 from public.live_streams where id = lc), null);
 
   perform set_config('request.jwt.claim.sub', master::text, true);
+  perform public.admin_set_featured_boost(true, 200);
   perform public.admin_set_live_featured(lb, 1);
   perform public.admin_set_live_featured(lc, 2);
   select coalesce(max(viewer_count), 0) into other_top from public.live_streams where status = 'live' and featured_rank is null;
@@ -54,6 +55,10 @@ begin
     (select viewer_count from public.live_streams where id = lb) > (select viewer_count from public.live_streams where id = lc)
     and (select viewer_count from public.live_streams where id = lc) > other_top,
     'shown ' || (select viewer_count from public.live_streams where id = lb) || ' / ' || (select viewer_count from public.live_streams where id = lc) || ' over ' || other_top);
+
+  insert into res(step, ok, info) values ('2b with the minimum at 200 the lowest featured live shows at least 200 and the top one 201',
+    (select viewer_count from public.live_streams where id = lc) >= 200 and (select viewer_count from public.live_streams where id = lb) >= (select viewer_count from public.live_streams where id = lc) + 1,
+    'shown ' || (select viewer_count from public.live_streams where id = lb) || ' / ' || (select viewer_count from public.live_streams where id = lc));
 
   -- the OLD app's list: viewer_count desc, started_at desc (live_streams_controller.dart _fetchFromServer + the client sort)
   select array_agg(id order by viewer_count desc, started_at desc) into top2 from (
@@ -89,20 +94,32 @@ begin
   exception when others then
     insert into res(step, ok, info) values ('9 an app user cannot run the refresh', true, sqlerrm);
   end;
+  begin
+    perform public.admin_set_featured_boost(false, 0);
+    insert into res(step, ok, info) values ('9b an app user cannot change the setting', false, 'accepted');
+  exception when others then
+    insert into res(step, ok, info) values ('9b an app user cannot change the setting', true, sqlerrm);
+  end;
   reset role;
 
   perform set_config('request.jwt.claim.sub', master::text, true);
   perform public.admin_set_live_featured(lb, null);
   insert into res(step, ok, info) values ('10 un-featuring gives the live its real audience back (2) and no lift',
     (select viewer_count = 2 and featured_boost = 0 from public.live_streams where id = lb), null);
+  perform public.admin_set_featured_boost(false, 200);
+  insert into res(step, ok, info) values ('10b Off removes every lift at once (the still featured live shows its real audience again) and keeps its place in the order',
+    (select featured_boost = 0 and viewer_count = 0 and featured_rank = 2 from public.live_streams where id = lc) and (select count(*) from public.live_streams where featured_boost <> 0) = 0, null);
+  perform public.admin_set_featured_boost(true, 200);
   update public.live_streams set status = 'ended', ended_at = now() where id = lc;
   perform public.refresh_featured_viewer_boosts();
   insert into res(step, ok, info) values ('11 a featured live that ended keeps no lift',
     (select viewer_count = 0 and featured_boost = 0 from public.live_streams where id = lc), null);
   insert into res(step, ok, info) values ('12 no live that is not featured (or ended) carries a lift',
     (select count(*) from public.live_streams where featured_boost <> 0 and (featured_rank is null or status <> 'live')) = 0, null);
-  insert into res(step, ok, info) values ('13 anon cannot execute the refresh',
-    not has_function_privilege('anon', 'public.refresh_featured_viewer_boosts()', 'execute'), null);
+  insert into res(step, ok, info) values ('13 anon cannot execute the refresh or the setting',
+    not has_function_privilege('anon', 'public.refresh_featured_viewer_boosts()', 'execute')
+    and not has_function_privilege('anon', 'public.admin_set_featured_boost(boolean, integer)', 'execute'), null);
+  insert into res(step, ok, info) values ('14 the setting row exists', (select count(*) from public.featured_boost_settings) = 1, null);
 end
 $$;
 
